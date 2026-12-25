@@ -436,6 +436,7 @@ class FlozVpnService : VpnService() {
         disallowedApps: List<String>,
         gen: Int,
     ) {
+        var startupConfig: File? = null
         try {
             stopInternalProcesses()
             if (stopping.get() || gen != bootGeneration.get()) return
@@ -448,7 +449,10 @@ class FlozVpnService : VpnService() {
             copyAssetIfMissing("xray/geoip.dat", File(xrayDir, "geoip.dat"))
             copyAssetIfMissing("xray/geosite.dat", File(xrayDir, "geosite.dat"))
 
-            val configFile = File(xrayDir, "config.json")
+            // The core reads the file only during startup. Avoid a persistent plaintext copy.
+            File(xrayDir, "config.json").delete()
+            val configFile = File.createTempFile("nori-start-", ".json", noBackupFilesDir)
+            startupConfig = configFile
             configFile.writeText(configJson, Charsets.UTF_8)
 
             val xrayBin = File(applicationInfo.nativeLibraryDir, "libxray.so")
@@ -493,7 +497,9 @@ class FlozVpnService : VpnService() {
                 }
             }.start()
 
-            if (!waitForPort(socksPort, 3000)) {
+            val ready = waitForPort(socksPort, 3000)
+            configFile.delete()
+            if (!ready) {
                 if (stopping.get() || gen != bootGeneration.get()) return
                 val rawErr = lastXrayError.ifEmpty { lastXrayLog }
                 val hint = if (rawErr.isNotEmpty()) {
@@ -598,6 +604,8 @@ class FlozVpnService : VpnService() {
             emitState("connected", null)
         } catch (t: Throwable) {
             shutdownTunnel("error", t.message ?: "Ошибка запуска VPN")
+        } finally {
+            startupConfig?.delete()
         }
     }
 

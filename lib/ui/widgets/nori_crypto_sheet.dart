@@ -8,9 +8,6 @@ import 'apple_glass_dialog.dart';
 import 'liquid_glass.dart';
 import 'press_scale.dart';
 
-/// Handles any incoming `nori://` deep link or pasted `nori://crypt1/...` URI.
-/// Prompts for password when encrypted, then ALWAYS shows an Apple Glass
-/// confirmation dialog before importing into [ctrl].
 Future<String?> handleNoriDeepLink(
   BuildContext context,
   FlozController ctrl,
@@ -27,12 +24,14 @@ Future<String?> handleNoriDeepLink(
 
   NoriDecryptedPayload? payload;
   if (parsed.isEncrypted) {
-    payload = await showNoriDecryptDialog(
-      context,
-      encryptedUri: parsed.encryptedUri!,
-      label: parsed.label,
-    );
-    if (payload == null) return null;
+    try {
+      payload = await NoriCryptoLink.decrypt(uri: parsed.encryptedUri!);
+    } on NoriCryptoException catch (error) {
+      if (context.mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      return null;
+    }
   } else {
     payload = parsed.directPayload;
   }
@@ -45,7 +44,12 @@ Future<String?> handleNoriDeepLink(
   final confirmed = await showFlozAppleDialog<bool>(
     context: context,
     title: payload.dialogTitle,
-    message: payload.safeSummary,
+    message:
+        payload.fromEncrypted &&
+            payload.kind == NoriLinkKind.subscription &&
+            ctrl.settings.sendHwid
+        ? '${payload.safeSummary}\nПровайдер получит идентификатор и модель устройства.'
+        : payload.safeSummary,
     secondaryLabel: 'Отмена',
     secondaryValue: false,
     primaryLabel: 'Импортировать',
@@ -60,7 +64,7 @@ Future<String?> handleNoriDeepLink(
       ),
       alignment: Alignment.center,
       child: Icon(
-        payload.fromEncrypted ? Icons.lock_open_rounded : Icons.link_rounded,
+        payload.fromEncrypted ? Icons.lock_rounded : Icons.link_rounded,
         size: 19,
         color: FlozColors.mintSoft,
       ),
@@ -72,6 +76,7 @@ Future<String?> handleNoriDeepLink(
   final msg = await ctrl.importInput(
     payload.content,
     customName: effectiveName,
+    locked: payload.fromEncrypted,
   );
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -79,292 +84,11 @@ Future<String?> handleNoriDeepLink(
   return msg;
 }
 
-/// Apple Liquid Glass modal dialog asking for the password to decrypt a `nori://crypt1/...` link.
-Future<NoriDecryptedPayload?> showNoriDecryptDialog(
-  BuildContext context, {
-  required String encryptedUri,
-  String? label,
-}) async {
-  final passCtrl = TextEditingController();
-  bool obscure = true;
-  bool busy = false;
-  String? errorText;
-
-  ModalRoute<dynamic>? route;
-  final result = await showGeneralDialog<NoriDecryptedPayload>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Закрыть',
-    barrierColor: const Color(0xA603060C),
-    transitionDuration: const Duration(milliseconds: 240),
-    transitionBuilder: (_, anim, _, child) {
-      final c = CurvedAnimation(
-        parent: anim,
-        curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-        reverseCurve: Curves.easeInCubic,
-      );
-      return FadeTransition(
-        opacity: c,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.92, end: 1.0).animate(c),
-          child: RepaintBoundary(child: child),
-        ),
-      );
-    },
-    pageBuilder: (ctx, _, _) => StatefulBuilder(
-      builder: (ctx, setState) {
-        route = ModalRoute.of(ctx);
-        Future<void> unlock() async {
-          if (busy) return;
-          final pwd = passCtrl.text;
-          if (pwd.isEmpty) {
-            setState(() => errorText = 'Введите пароль');
-            return;
-          }
-          setState(() {
-            busy = true;
-            errorText = null;
-          });
-          try {
-            final payload = await NoriCryptoLink.decrypt(
-              uri: encryptedUri,
-              password: pwd,
-            );
-            if (ctx.mounted && route?.isCurrent == true) {
-              Navigator.of(ctx).pop(payload);
-            }
-          } on NoriCryptoException catch (e) {
-            if (ctx.mounted) {
-              setState(() {
-                busy = false;
-                errorText = e.message;
-              });
-            }
-          } catch (_) {
-            if (ctx.mounted) {
-              setState(() {
-                busy = false;
-                errorText = 'Неверный пароль или повреждённая ссылка';
-              });
-            }
-          }
-        }
-
-        return SafeArea(
-          child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(ctx).viewInsets.bottom,
-            ),
-            child: Center(
-              child: SingleChildScrollView(
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 26),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 344),
-                      child: LiquidGlass(
-                        borderRadius: 30,
-                        enableBlur: true,
-                        blur: 16,
-                        emeraldGlow: true,
-                        tint: const Color(0xEB13233A),
-                        tintBottom: const Color(0xF508111E),
-                        rimColor: const Color(0x55CFEAFF),
-                        padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              width: 38,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: FlozColors.mint.withValues(alpha: 0.16),
-                                border: Border.all(
-                                  color: FlozColors.mint.withValues(
-                                    alpha: 0.42,
-                                  ),
-                                ),
-                              ),
-                              child: const Icon(
-                                Icons.lock_rounded,
-                                size: 19,
-                                color: FlozColors.mintSoft,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            const Text(
-                              'Защищённая ссылка Nori',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.25,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              label != null && label.isNotEmpty
-                                  ? 'Введите пароль, чтобы расшифровать «$label».'
-                                  : 'Введите пароль для расшифровки ссылки AES-256-GCM.',
-                              style: const TextStyle(
-                                fontSize: 13.2,
-                                height: 1.38,
-                                color: Color(0xFFC6D8EE),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            LiquidGlass(
-                              borderRadius: 14,
-                              blur: 10,
-                              shadow: false,
-                              tint: const Color(0x1EFFFFFF),
-                              tintBottom: const Color(0x0AFFFFFF),
-                              rimColor: const Color(0x34FFFFFF),
-                              child: TextField(
-                                controller: passCtrl,
-                                autofocus: true,
-                                obscureText: obscure,
-                                onSubmitted: (_) => unlock(),
-                                style: const TextStyle(
-                                  color: FlozColors.ink,
-                                  fontSize: 14.5,
-                                ),
-                                decoration: InputDecoration(
-                                  filled: false,
-                                  hintText: 'Пароль',
-                                  border: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  suffixIcon: IconButton(
-                                    icon: Icon(
-                                      obscure
-                                          ? Icons.visibility_off_rounded
-                                          : Icons.visibility_rounded,
-                                      size: 19,
-                                      color: FlozColors.secondary,
-                                    ),
-                                    onPressed: () =>
-                                        setState(() => obscure = !obscure),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (errorText != null) ...[
-                              const SizedBox(height: 9),
-                              Text(
-                                errorText!,
-                                style: const TextStyle(
-                                  fontSize: 12.2,
-                                  color: FlozColors.coral,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 18),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: PressScale(
-                                    scale: 0.955,
-                                    onTap: busy
-                                        ? null
-                                        : () => Navigator.of(ctx).pop(),
-                                    child: Container(
-                                      height: 45,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(
-                                          999,
-                                        ),
-                                        color: const Color(0x1EFFFFFF),
-                                        border: Border.all(
-                                          color: const Color(0x38FFFFFF),
-                                          width: 0.9,
-                                        ),
-                                      ),
-                                      child: const Text(
-                                        'Отмена',
-                                        style: TextStyle(
-                                          fontSize: 14.2,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: PressScale(
-                                    scale: 0.955,
-                                    onTap: busy ? null : unlock,
-                                    child: Container(
-                                      height: 45,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(
-                                          999,
-                                        ),
-                                        gradient: const LinearGradient(
-                                          begin: Alignment.topCenter,
-                                          end: Alignment.bottomCenter,
-                                          colors: [
-                                            Color(0xFF38BDF8),
-                                            Color(0xFF0284C7),
-                                          ],
-                                        ),
-                                        border: Border.all(
-                                          color: const Color(0x55FFFFFF),
-                                          width: 0.9,
-                                        ),
-                                      ),
-                                      child: busy
-                                          ? const SizedBox(
-                                              width: 18,
-                                              height: 18,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2.2,
-                                                color: Colors.white,
-                                              ),
-                                            )
-                                          : const Text(
-                                              'Расшифровать',
-                                              style: TextStyle(
-                                                fontSize: 14.2,
-                                                fontWeight: FontWeight.w600,
-                                                color: Colors.white,
-                                              ),
-                                            ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    ),
-  );
-  await route?.completed;
-  passCtrl.dispose();
-  return result;
-}
-
-/// Built-in `nori://crypt1/...` encryptor bottom sheet (Options screen).
 Future<void> showNoriEncryptSheet(BuildContext context) {
   final sourceCtrl = TextEditingController();
   final nameCtrl = TextEditingController();
-  final passCtrl = TextEditingController();
-  bool obscure = true;
+  final recipientCtrl = TextEditingController();
+  bool bound = false;
   bool busy = false;
   String? errorText;
   String? encryptedResult;
@@ -382,12 +106,13 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
           if (busy) return;
           setSheetState(() {
             busy = true;
+            encryptedResult = null;
             errorText = null;
           });
           try {
             final uri = await NoriCryptoLink.encrypt(
               content: sourceCtrl.text,
-              password: passCtrl.text,
+              recipient: bound ? recipientCtrl.text : null,
               name: nameCtrl.text,
             );
             if (ctx.mounted) {
@@ -465,14 +190,17 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
                       ),
                       PressScale(
                         scale: 0.92,
-                        onTap: () async {
-                          final data = await Clipboard.getData(
-                            Clipboard.kTextPlain,
-                          );
-                          if (ctx.mounted && data?.text != null) {
-                            sourceCtrl.text = data!.text!;
-                          }
-                        },
+                        onTap: busy
+                            ? null
+                            : () async {
+                                final data = await Clipboard.getData(
+                                  Clipboard.kTextPlain,
+                                );
+                                if (ctx.mounted && data?.text != null) {
+                                  sourceCtrl.text = data!.text!;
+                                  setSheetState(() => encryptedResult = null);
+                                }
+                              },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -499,7 +227,7 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Создаёт nori://crypt1/... с AES-256-GCM и PBKDF2-HMAC-SHA256 (200 000 раундов).',
+                    'Без пароля. Получатель сможет подключаться, но не увидит параметры в Nori. Обычную ссылку можно переслать.',
                     style: TextStyle(
                       fontSize: 12.6,
                       color: FlozColors.secondary,
@@ -516,6 +244,9 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
                     rimColor: const Color(0x34FFFFFF),
                     child: TextField(
                       controller: sourceCtrl,
+                      enabled: !busy,
+                      onChanged: (_) =>
+                          setSheetState(() => encryptedResult = null),
                       maxLines: 3,
                       minLines: 1,
                       style: const TextStyle(
@@ -540,6 +271,9 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
                     rimColor: const Color(0x34FFFFFF),
                     child: TextField(
                       controller: nameCtrl,
+                      enabled: !busy,
+                      onChanged: (_) =>
+                          setSheetState(() => encryptedResult = null),
                       style: const TextStyle(
                         color: FlozColors.ink,
                         fontSize: 13.8,
@@ -553,46 +287,61 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  LiquidGlass(
-                    borderRadius: 14,
-                    blur: 10,
-                    shadow: false,
-                    tint: const Color(0x1EFFFFFF),
-                    tintBottom: const Color(0x0AFFFFFF),
-                    rimColor: const Color(0x34FFFFFF),
-                    child: TextField(
-                      controller: passCtrl,
-                      obscureText: obscure,
-                      style: const TextStyle(
-                        color: FlozColors.ink,
-                        fontSize: 13.8,
-                      ),
-                      decoration: InputDecoration(
-                        filled: false,
-                        hintText: 'Пароль для расшифровки',
-                        border: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscure
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_rounded,
-                            size: 19,
-                            color: FlozColors.secondary,
-                          ),
-                          onPressed: () =>
-                              setSheetState(() => obscure = !obscure),
-                        ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Только для одного устройства',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    activeTrackColor: FlozColors.mint,
+                    value: bound,
+                    onChanged: busy
+                        ? null
+                        : (v) => setSheetState(() {
+                            bound = v;
+                            encryptedResult = null;
+                          }),
+                  ),
+                  if (bound)
+                    TextField(
+                      controller: recipientCtrl,
+                      enabled: !busy,
+                      onChanged: (_) =>
+                          setSheetState(() => encryptedResult = null),
+                      decoration: const InputDecoration(
+                        hintText: 'Код получателя N2-…',
                       ),
                     ),
+                  TextButton.icon(
+                    onPressed: () async {
+                      try {
+                        final code = await NoriCryptoLink.deviceCode();
+                        await Clipboard.setData(ClipboardData(text: code));
+                        if (ctx.mounted)
+                          setSheetState(
+                            () => errorText =
+                                'Код скопирован. Передайте его отправителю.',
+                          );
+                      } catch (_) {
+                        if (ctx.mounted)
+                          setSheetState(
+                            () =>
+                                errorText = 'Не удалось создать код устройства',
+                          );
+                      }
+                    },
+                    icon: const Icon(Icons.copy_rounded, size: 17),
+                    label: const Text('Скопировать мой код устройства'),
                   ),
                   if (errorText != null) ...[
                     const SizedBox(height: 9),
                     Text(
                       errorText!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.2,
-                        color: FlozColors.coral,
+                        color: errorText!.startsWith('Код скопирован')
+                            ? FlozColors.mintSoft
+                            : FlozColors.coral,
                       ),
                     ),
                   ],
@@ -625,7 +374,7 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
                                   ),
                                 )
                               : const Text(
-                                  'Создать nori://crypt1/...',
+                                  'Создать защищённую ссылку',
                                   style: TextStyle(
                                     fontSize: 14.8,
                                     fontWeight: FontWeight.w700,
@@ -729,6 +478,6 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
     await route?.completed;
     sourceCtrl.dispose();
     nameCtrl.dispose();
-    passCtrl.dispose();
+    recipientCtrl.dispose();
   });
 }

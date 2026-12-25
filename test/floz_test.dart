@@ -329,7 +329,7 @@ void main() {
     final ctx = tester.element(find.byType(Scaffold).first);
     final sheet = showNoriEncryptSheet(ctx);
     await tester.pumpAndSettle();
-    expect(find.text('Создать nori://crypt1/...'), findsOneWidget);
+    expect(find.text('Создать защищённую ссылку'), findsOneWidget);
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
     await sheet;

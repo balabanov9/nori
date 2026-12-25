@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'device_vault.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/floz_models.dart';
@@ -34,6 +36,39 @@ class StorageService {
   static const _kHwid = 'floz_hwid_v1';
   static const _kCustomXray = 'floz_custom_xray_v1';
 
+  // Plain profiles remain readable if the device key becomes unavailable.
+  static Future<String> _pack(
+    List<Map<String, dynamic>> rows,
+    String purpose,
+  ) async {
+    final private = <Map<String, dynamic>>[];
+    final mixed = <Object>[];
+    for (final row in rows) {
+      if (row['locked'] == true) {
+        mixed.add(private.length);
+        private.add(row);
+      } else {
+        mixed.add(row);
+      }
+    }
+    if (private.isEmpty) return jsonEncode(mixed);
+    return jsonEncode({
+      'order': mixed,
+      'sealed': await DeviceVault.seal(jsonEncode(private), purpose),
+    });
+  }
+
+  static Future<List<dynamic>> _unpack(String raw, String purpose) async {
+    final data = jsonDecode(raw);
+    if (data is List) return data;
+    final private =
+        jsonDecode(await DeviceVault.open(data['sealed'], purpose)) as List;
+    return [
+      for (final item in data['order'])
+        if (item is int) private[item] else item,
+    ];
+  }
+
   static String generateHwid() {
     final rng = Random.secure();
     String hex(int n) =>
@@ -63,19 +98,22 @@ class StorageService {
       );
     }
 
-    final servers = (jsonDecode(rawServers) as List<dynamic>)
-        .map((e) => ServerNode.fromJson(e as Map<String, dynamic>))
-        .toList();
+    final servers = (await _unpack(
+      rawServers,
+      _kServers,
+    )).map((e) => ServerNode.fromJson(e as Map<String, dynamic>)).toList();
     final rawSubs = prefs.getString(_kSubs);
     final subs = rawSubs == null
         ? <SubscriptionInfo>[]
-        : (jsonDecode(rawSubs) as List<dynamic>)
-            .map((e) => SubscriptionInfo.fromJson(e as Map<String, dynamic>))
-            .toList();
+        : (await _unpack(rawSubs, _kSubs))
+              .map((e) => SubscriptionInfo.fromJson(e as Map<String, dynamic>))
+              .toList();
     final rawSettings = prefs.getString(_kSettings);
     final settings = rawSettings == null
         ? FlozSettings()
-        : FlozSettings.fromJson(jsonDecode(rawSettings) as Map<String, dynamic>);
+        : FlozSettings.fromJson(
+            jsonDecode(rawSettings) as Map<String, dynamic>,
+          );
 
     return StorageSnapshot(
       servers: servers,
@@ -105,8 +143,14 @@ class StorageService {
     required FlozSettings settings,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kServers, jsonEncode(servers.map((e) => e.toJson()).toList()));
-    await prefs.setString(_kSubs, jsonEncode(subscriptions.map((e) => e.toJson()).toList()));
+    final packed = await Future.wait([
+      _pack(servers.map((e) => e.toJson()).toList(), _kServers),
+      _pack(subscriptions.map((e) => e.toJson()).toList(), _kSubs),
+    ]);
+    if (!await prefs.setString(_kServers, packed.first) ||
+        !await prefs.setString(_kSubs, packed.last)) {
+      throw StateError('Не удалось сохранить профили');
+    }
     if (activeId != null) {
       await prefs.setString(_kActive, activeId);
     } else {

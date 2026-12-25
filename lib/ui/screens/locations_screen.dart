@@ -435,12 +435,12 @@ class _LocationsScreenState extends State<LocationsScreen> {
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
     final scopedServers = widget.ctrl.visibleServers;
-    final protocols = scopedServers.map((s) => s.protocol).toSet();
+    final protocols = scopedServers.where((s) => !s.locked).map((s) => s.protocol).toSet();
     final selectedProtocol = protocols.contains(_protocol) ? _protocol : null;
     final filtered = scopedServers.where((s) {
       if (_favorites && !s.favorite) return false;
       if (_responsive && (s.pingMs ?? 0) <= 0) return false;
-      if (selectedProtocol != null && s.protocol != selectedProtocol) return false;
+      if (selectedProtocol != null && (s.locked || s.protocol != selectedProtocol)) return false;
       if (q.isEmpty) return true;
       return s.name.toLowerCase().contains(q) ||
           s.country.toLowerCase().contains(q);
@@ -904,7 +904,7 @@ class _SubscriptionCardState extends State<_SubscriptionCard>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          sub.name,
+                          sub.locked ? '🔒 ${sub.name}' : sub.name,
                           style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
@@ -1197,6 +1197,7 @@ class _LocationSliverRow extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if(node.locked) const Icon(Icons.lock_rounded,size:15,color:FlozColors.mintSoft),
                   IconButton(
                     tooltip: node.favorite ? 'Убрать из избранного' : 'В избранное',
                     onPressed: onFavorite,

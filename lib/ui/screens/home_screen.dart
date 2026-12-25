@@ -51,7 +51,14 @@ class HomeScreen extends StatelessWidget {
     }
 
     final node = ctrl.activeServer;
-    final sub = ctrl.primarySub;
+    final personal = ctrl.personalProfiles;
+    final index = personal.indexWhere((s) => s.id == node?.id);
+    final sub = index < 0 ? ctrl.primarySub : null;
+    void step(int direction) {
+      final next = index < 0 ? (direction > 0 ? 0 : personal.length - 1)
+          : (index + direction) % personal.length;
+      if (next != index) ctrl.selectServer(personal[next].id);
+    }
     final isOn = ctrl.status == TunnelStatus.connected;
     final isBusy = ctrl.status == TunnelStatus.connecting;
 
@@ -101,6 +108,28 @@ class HomeScreen extends StatelessWidget {
               ],
             ),
 
+            if (personal.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              LiquidGlass(
+                borderRadius: 24, shadow: false,
+                tint: const Color(0x2438BDF8), tintBottom: const Color(0x12152136),
+                rimColor: const Color(0x4438BDF8),
+                child: Row(children: [
+                  IconButton(tooltip:'Предыдущий профиль', icon:const Icon(Icons.chevron_left_rounded),
+                    onPressed:()=>step(-1), color:FlozColors.mintSoft),
+                  Expanded(child: PressScale(
+                    onTap:()=>_showSubscriptionSwitcher(context,ctrl),
+                    child: Padding(padding:const EdgeInsets.symmetric(vertical:12),
+                      child:Text(index < 0 ? 'Личные конфиги · ${personal.length}' :
+                        'Личные конфиги · ${index+1}/${personal.length}',
+                        textAlign:TextAlign.center,maxLines:1,overflow:TextOverflow.ellipsis,
+                        style:const TextStyle(fontWeight:FontWeight.w600,fontSize:14,color:FlozColors.ink))),
+                  )),
+                  IconButton(tooltip:'Следующий профиль',icon:const Icon(Icons.chevron_right_rounded),
+                    onPressed:()=>step(1),color:FlozColors.mintSoft),
+                ]),
+              ),
+            ],
             if (sub != null) ...[
               const SizedBox(height: 14),
               PressScale(
@@ -121,7 +150,7 @@ class HomeScreen extends StatelessWidget {
                         children: [
                           Flexible(
                             child: Text(
-                              sub.name,
+                              sub.locked ? '🔒 ${sub.name}' : sub.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -447,6 +476,7 @@ class HomeScreen extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(width: 10),
+                          if(node.locked) const Icon(Icons.lock_rounded,size:16,color:FlozColors.mintSoft),
                           LatencyLabel(pingMs: node.pingMs),
                           const SizedBox(width: 2),
                           const Icon(
@@ -570,7 +600,8 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
     barrierColor: const Color(0xB303060C),
     builder: (ctx) {
       final bottomPad = MediaQuery.paddingOf(ctx).bottom;
-      final activeId = ctrl.primarySub?.id;
+      final personal = ctrl.personalProfiles;
+      final activeId = ctrl.activeServer?.group == 'Вручную' ? null : ctrl.primarySub?.id;
       return Padding(
         padding: EdgeInsets.fromLTRB(12, 0, 12, 14 + bottomPad),
         child: ConstrainedBox(
@@ -604,12 +635,12 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
                   children: [
                     const Expanded(
                       child: Text(
-                        'Ваши подписки',
+                        'Все профили',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                       ),
                     ),
                     Text(
-                      '${ctrl.subscriptions.length}',
+                      '${ctrl.subscriptions.length + personal.length}',
                       style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -622,10 +653,39 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
                 Flexible(
                   child: ListView.separated(
                     shrinkWrap: true,
-                    itemCount: ctrl.subscriptions.length,
+                    itemCount: ctrl.subscriptions.length + personal.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 9),
                     itemBuilder: (_, i) {
-                      final s = ctrl.subscriptions[i];
+                      if(i < personal.length) {
+                        final profile=personal[i];
+                        final checked=profile.id==ctrl.activeServer?.id;
+                        return PressScale(
+                          onTap:(){
+                            if(!checked) ctrl.selectServer(profile.id);
+                            Navigator.of(ctx).pop();
+                          },
+                          child: LiquidGlass(
+                            borderRadius:18, shadow:false,
+                            tint:checked?const Color(0x3038BDF8):const Color(0x14FFFFFF),
+                            tintBottom:const Color(0x08FFFFFF),
+                            rimColor:checked?const Color(0x6838BDF8):const Color(0x22FFFFFF),
+                            padding:const EdgeInsets.all(13),
+                            child:Row(children:[
+                              CountrySquircle(code:profile.country,size:36),
+                              const SizedBox(width:12),
+                              Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                                Text(profile.displayName,maxLines:1,overflow:TextOverflow.ellipsis,
+                                  style:const TextStyle(fontWeight:FontWeight.w600)),
+                                Text(profile.locked?'Защищённый профиль':'Личный конфиг',
+                                  style:const TextStyle(fontSize:12,color:FlozColors.secondary))
+                              ])),
+                              if(profile.locked) const Icon(Icons.lock_rounded,size:16,color:FlozColors.mintSoft),
+                              const SizedBox(width:10),_SubAppleCheck(checked:checked),
+                            ]),
+                          ),
+                        );
+                      }
+                      final s = ctrl.subscriptions[i-personal.length];
                       final selected = s.id == activeId;
                       final nodeCount = ctrl.servers.where((n) => n.group == s.name).length;
                       final quotaText = s.totalBytes > 0
@@ -639,7 +699,12 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
                         scale: 0.985,
                         onTap: () {
                           HapticFeedback.selectionClick();
+                          final wasPersonal = ctrl.activeServer?.group == 'Вручную';
                           ctrl.selectSubscription(s.id);
+                          if (wasPersonal && ctrl.activeServer?.group == 'Вручную') {
+                            final target = ctrl.servers.where((node) => node.group == s.name).firstOrNull;
+                            if (target != null) ctrl.selectServer(target.id);
+                          }
                           Navigator.of(ctx).pop();
                         },
                         child: AnimatedContainer(
@@ -665,7 +730,7 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      s.name,
+                                      s.locked ? '🔒 ${s.name}' : s.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(

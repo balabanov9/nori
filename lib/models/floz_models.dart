@@ -105,6 +105,7 @@ class ServerNode {
     this.pingMs,
     this.favorite = false,
     this.isDemo = false,
+    this.locked = false,
   });
 
   final String id;
@@ -130,6 +131,7 @@ class ServerNode {
   final String alpn;
   final String cipher;
   final bool isDemo;
+  bool locked;
   bool favorite;
   int? pingMs; // null = not measured, -1 = timeout
 
@@ -175,6 +177,7 @@ class ServerNode {
         'pingMs': pingMs,
         'favorite': favorite,
         'isDemo': isDemo,
+        'locked': locked,
       };
 
   factory ServerNode.fromJson(Map<String, dynamic> json) => ServerNode(
@@ -202,6 +205,7 @@ class ServerNode {
         cipher: json['cipher'] as String? ?? '',
         favorite: json['favorite'] == true,
         pingMs: (json['pingMs'] as num?)?.toInt(),
+        locked: json['locked'] == true,
         isDemo: json['isDemo'] as bool? ?? false,
       );
 }
@@ -219,6 +223,7 @@ class SubscriptionInfo {
     this.announce = '',
     this.updateIntervalHours = 12,
     this.isDemo = false,
+    this.locked = false,
   });
 
   final String id;
@@ -231,6 +236,7 @@ class SubscriptionInfo {
   DateTime? expireAt;
   String announce;
   int updateIntervalHours;
+  final bool locked;
   bool isDemo;
 
   double get usageRatio {
@@ -258,6 +264,7 @@ class SubscriptionInfo {
         'announce': announce,
         'updateIntervalHours': updateIntervalHours,
         'isDemo': isDemo,
+        'locked': locked,
       };
 
   factory SubscriptionInfo.fromJson(Map<String, dynamic> json) =>
@@ -273,6 +280,7 @@ class SubscriptionInfo {
         expireAt: DateTime.tryParse(json['expireAt'] as String? ?? ''),
         announce: json['announce'] as String? ?? '',
         updateIntervalHours: ((json['updateIntervalHours'] as num?)?.toInt() ?? 12).clamp(1, 168),
+        locked: json['locked'] == true,
         isDemo: json['isDemo'] as bool? ?? false,
       );
 }

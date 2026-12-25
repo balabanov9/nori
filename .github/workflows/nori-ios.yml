@@ -29,10 +29,19 @@ jobs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           xcodebuild -version
+      - run: flutter pub get --enforce-lockfile
       - name: Compile Flutter and the VPN extension
+        env:
+          NORI_CRYPT2_KEY: ${{ secrets.NORI_CRYPT2_KEY }}
         run: |
-          flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub
+          set -eu
+          : "${NORI_CRYPT2_KEY:?Set the release key in Actions secrets}"
+          umask 077
+          keyfile="$RUNNER_TEMP/nori.json"
+          trap 'rm -f "$keyfile"' EXIT
+          python3 -c 'import json,os; print(json.dumps({"NORI_CRYPT2_KEY":os.environ["NORI_CRYPT2_KEY"]}))' > "$keyfile"
+          unset NORI_CRYPT2_KEY
+          flutter build ios --release --no-codesign --no-pub --dart-define-from-file="$keyfile"
       - name: Package unsigned release IPA
         run: |
           set -euo pipefail

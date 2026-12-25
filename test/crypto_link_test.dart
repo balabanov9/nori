@@ -1,3 +1,6 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flozvpn_app/services/storage_service.dart';
 import 'package:flozvpn_app/services/nori_crypto_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
@@ -5,15 +8,64 @@ import 'package:flozvpn_app/state/floz_controller.dart';
 import 'package:flozvpn_app/ui/widgets/nori_crypto_sheet.dart';
 
 void main() {
-  test('decrypts a Python CLI fixture at production iteration count', () async {
-    final payload = await NoriCryptoLink.decrypt(
-      uri: 'nori://crypt1/Aad8xPKm1owp64D-x9ZkQ8ELi1FfTzy3YiwKTHH88n4ojE9PmEzKeFWGTabInS56Eh0d8qZojktmXtRNbOaXZmuvY8AWc1S4TIDkBRSKXzulvxmHuJ68bq3jq0ADeWezOBvlpI8-N1Aq6lPPGA',
-      password: 'тест-interop',
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+  });
+  const url = 'https://example.org/sub';
+  const config = 'vless://demo@nl.example.org:443#North';
+  test('crypt2 is randomized and recipient bound', () async {
+    final code = await NoriCryptoLink.deviceCode();
+    final link = await NoriCryptoLink.encrypt(content: url, recipient: code);
+    expect(
+      await NoriCryptoLink.encrypt(content: url, recipient: code),
+      isNot(link),
     );
-    expect(payload.content, 'https://example.org/sub');
-    expect(payload.name, 'Север');
+    final result = await NoriCryptoLink.decrypt(uri: link);
+    expect(result.content, url);
+    expect(result.safeSummary, isNot(contains('example.org')));
+    final bad = link.replaceRange(80, 81, link[80] == 'A' ? 'B' : 'A');
+    await expectLater(
+      NoriCryptoLink.decrypt(uri: bad),
+      throwsA(isA<NoriCryptoException>()),
+    );
+    FlutterSecureStorage.setMockInitialValues({});
+    await expectLater(
+      NoriCryptoLink.decrypt(uri: link),
+      throwsA(isA<NoriCryptoException>()),
+    );
+    expect(NoriCryptoLink.parseDeepLink('nori://crypt1/AAAA'), isNull);
   });
 
+  test('protected profiles stay sealed across restarts', () async {
+    final ctrl = FlozController(seedDemo: false);
+    addTearDown(ctrl.dispose);
+    final msg = await ctrl.importInput(
+      config,
+      locked: true,
+      customName: 'Север',
+    );
+    expect(msg, startsWith('Добавлено'));
+    expect(ctrl.configForDisplay(), isNot(contains('example.org')));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('floz_servers_v1'), isNot(contains('example.org')));
+    final stored = await StorageService().loadOrCreate();
+    expect(stored.servers.single.locked, isTrue);
+    expect(stored.servers.single.rawUri, config);
+    ctrl.servers = stored.servers;
+    expect(ctrl.configForDisplay(), 'Защищённый профиль');
+  });
+
+  test('official build opens Python and Dart links', () async {
+    final payload = await NoriCryptoLink.decrypt(
+      uri: 'nori://crypt2/AgCHDT4mAhRQjGf4i4epExzKADbVpSRYB2l8zhKs9GxPI6IlkgFlQr5b-SW6Uy-Tj_iykANkJT12ogJ8hRNq4Bpkffj1ABsZvp_9e99Y9CRMcSAdbmAlS-8y-dPlCjak93bMHgrt0xLezzhqUyPKzjA',
+    );
+    expect(payload.content, url);
+    expect(payload.name, 'Север');
+    final link = await NoriCryptoLink.encrypt(content: config);
+    expect((await NoriCryptoLink.decrypt(uri: link)).content, config);
+  }, skip: const String.fromEnvironment('NORI_CRYPT2_KEY').isEmpty);
   testWidgets('a cancelled deep link leaves the server list unchanged', (
     tester,
   ) async {
@@ -37,69 +89,10 @@ void main() {
     expect(ctrl.servers, isEmpty);
   });
 
-  test('round-trips subscription URL through nori://crypt1/ AES-256-GCM', () async {
-    const url =
-        'https://sub.example.com/api/v1/client/subscribe?token=secret123';
-    const pwd = 'correct-horse-battery-staple';
-    final encrypted = await NoriCryptoLink.encrypt(
-      content: url,
-      password: pwd,
-      name: 'Моя подписка',
-      label: 'Nori Sub',
-      iterations:
-          2000, // fast unit-test iteration count; production default is 200 000
-    );
-
-    expect(encrypted, startsWith('nori://crypt1/'));
-    expect(encrypted, endsWith('#Nori%20Sub'));
-    expect(encrypted.contains('secret123'), isFalse);
-
-    final decrypted = await NoriCryptoLink.decrypt(
-      uri: encrypted,
-      password: pwd,
-      iterations: 2000,
-    );
-    expect(decrypted.kind, NoriLinkKind.subscription);
-    expect(decrypted.content, url);
-    expect(decrypted.name, 'Моя подписка');
-    expect(decrypted.fromEncrypted, isTrue);
-    expect(decrypted.safeSummary.contains('secret123'), isFalse);
-    expect(decrypted.safeSummary.contains('sub.example.com'), isTrue);
-  });
-
-  test('round-trips single config URI and rejects wrong password', () async {
-    const cfg =
-        'vless://11111111-1111-1111-1111-111111111111@nl.example.com:443?security=reality&pbk=abc&sid=01#NL%20Fast';
-    final encrypted = await NoriCryptoLink.encrypt(
-      content: cfg,
-      password: 'right-password',
-      iterations: 2000,
-    );
-
-    final decrypted = await NoriCryptoLink.decrypt(
-      uri: encrypted,
-      password: 'right-password',
-      iterations: 2000,
-    );
-    expect(decrypted.kind, NoriLinkKind.config);
-    expect(decrypted.content, cfg);
-    expect(decrypted.safeSummary.contains('VLESS'), isTrue);
-
-    await expectLater(
-      () => NoriCryptoLink.decrypt(
-        uri: encrypted,
-        password: 'wrong-password',
-        iterations: 2000,
-      ),
-      throwsA(isA<NoriCryptoException>()),
-    );
-  });
-
   test('parses nori:// deep links and detects direct single-config URIs', () {
-    final enc = NoriCryptoLink.parseDeepLink('nori://crypt1/AAAA#MyLabel');
+    final enc = NoriCryptoLink.parseDeepLink('nori://crypt2/AAAA');
     expect(enc, isNotNull);
     expect(enc!.isEncrypted, isTrue);
-    expect(enc.label, 'MyLabel');
 
     final direct = NoriCryptoLink.parseDeepLink(
       'nori://import?url=https%3A%2F%2Fexample.com%2Fsub&name=Test',

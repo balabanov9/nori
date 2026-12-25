@@ -104,3 +104,7 @@ MXray заменяет входящие подключения одним TUN с
 4. Проверьте смену сервера, Wi-Fi и мобильной сети, блокировку экрана и возврат в приложение.
 5. Отключите VPN из настроек iOS и убедитесь, что таймер в Nori остановился.
 6. Проверьте ошибочную конфигурацию, удаление активного сервера и повторное подключение.
+
+## crypt2
+
+A build without a release key supports device-bound links and can create portable links for official clients. Opening portable links requires a matching X25519 private key. Use a private JSON file outside the repository containing `NORI_CRYPT2_KEY` (base64 of the raw 32-byte key) and pass `--dart-define-from-file=/path/to/private.json` to Flutter build and release tests. Never commit this file. For an independent distribution replace both public constants in Dart and Python and configure the matching Actions secret. A compiled client contains the portable key. Device-bound links use independent device keys.

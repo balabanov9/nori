@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/floz_models.dart';
 import '../services/link_parser.dart';
+import '../services/device_vault.dart';
 import '../services/nori_crypto_link.dart';
 import '../services/native_status_bridge.dart';
 import '../services/ping_service.dart';
@@ -63,7 +64,7 @@ class FlozController extends ChangeNotifier {
   String? customXrayJson;
 
   bool get hasCustomXray =>
-      customXrayJson != null && customXrayJson!.trim().isNotEmpty;
+      activeServer?.locked != true && customXrayJson != null && customXrayJson!.trim().isNotEmpty;
 
   XrayProbeStatus xrayStatus = const XrayProbeStatus(
     socksUp: false,
@@ -158,9 +159,9 @@ class FlozController extends ChangeNotifier {
       'status': status.name,
       'routingMode': routingMode.name,
       if (node != null) 'country': node.country,
-      if (node != null) 'protocol': node.protocol.name,
-      if (node != null) 'network': node.network,
-      if (node != null) 'security': node.security,
+      if (node != null && !node.locked) 'protocol': node.protocol.name,
+      if (node != null && !node.locked) 'network': node.network,
+      if (node != null && !node.locked) 'security': node.security,
       'serversCount': servers.length.toString(),
       'subsCount': subscriptions.length.toString(),
       'xrayReady': xrayStatus.isReady.toString(),
@@ -171,6 +172,11 @@ class FlozController extends ChangeNotifier {
 
   void _emitError(String source, String title, Object error, [StackTrace? stack]) {
     onErrorEvent?.call(source, title, error, stack);
+  }
+
+  String configForDisplay() {
+    if (activeServer?.locked == true) return 'Защищённый профиль';
+    return generateXrayJson(pretty: true);
   }
 
   String generateXrayJson({bool pretty = true, bool ignoreCustom = false}) {
@@ -213,6 +219,7 @@ class FlozController extends ChangeNotifier {
 
   /// Validates and saves a custom Xray JSON config. Returns null on success or a Russian error.
   Future<String?> saveCustomXrayJson(String raw) async {
+    if (activeServer?.locked == true) return 'Профиль защищён';
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
       return 'Конфиг пуст — введите JSON или сбросьте к авто';
@@ -443,6 +450,7 @@ class FlozController extends ChangeNotifier {
         result.add(s);
       } else {
         removed += 1;
+        existing.locked = existing.locked || s.locked;
         existing.favorite = existing.favorite || s.favorite;
         if ((existing.pingMs == null || existing.pingMs! <= 0) &&
             s.pingMs != null &&
@@ -561,8 +569,8 @@ class FlozController extends ChangeNotifier {
       sessionDurationNotifier.value = Duration.zero;
       status = TunnelStatus.disconnected;
       if (state == 'error' && snap.error != null && snap.error!.isNotEmpty) {
-        lastVpnError = snap.error;
-        _emitError('xray', 'Сбой туннеля Xray', snap.error!);
+        lastVpnError = activeServer?.locked == true ? 'Ошибка подключения к защищённому профилю' : snap.error;
+        _emitError('xray', 'Сбой туннеля Xray', lastVpnError!);
       }
       checkXrayCore();
       notifyListeners();
@@ -658,7 +666,7 @@ class FlozController extends ChangeNotifier {
     });
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist({bool strict = false}) async {
     _persistTimer?.cancel();
     try {
       await _storage.save(
@@ -668,7 +676,9 @@ class FlozController extends ChangeNotifier {
         mode: routingMode,
         settings: settings,
       );
-    } catch (_) {}
+    } catch (_) {
+      if (strict) rethrow;
+    }
   }
 
   /// Debounces JSON serialization & disk writes off the tap frame for instant UI feedback.
@@ -831,7 +841,7 @@ class FlozController extends ChangeNotifier {
     }
     if (ticket != _request || !result.startsWith('error:')) return;
     _stopSession();
-    final message = result.substring(6);
+    final message = target.locked ? 'Не удалось подключить защищённый профиль' : result.substring(6);
     lastVpnError = message;
     _emitError('xray', 'Не удалось запустить VPN', message);
     notifyListeners();
@@ -1024,10 +1034,24 @@ class FlozController extends ChangeNotifier {
     }
   }
 
+  List<ServerNode> get personalProfiles =>
+      servers.where((node) => node.group == 'Вручную').toList();
+
+  static ServerNode _protect(ServerNode node, {String? title, int? number}) {
+    final fallback = number == null ? 'Личный конфиг' : 'Локация $number';
+    final alias = (title??'').trim();
+    final display = alias.isNotEmpty ? alias :
+        (node.name.contains(node.host) || node.name.contains('://') ||
+        (node.uuidOrPass.isNotEmpty && node.name.contains(node.uuidOrPass)))
+        ? fallback : node.name;
+    return ServerNode.fromJson({...node.toJson(), 'locked': true, 'name': display});
+  }
+
   Future<String> importInput(
     String raw, {
     String? customName,
     bool allowCustomKeys = false,
+    bool locked = false,
   }) async {
     final text = raw.trim();
     if (text.isEmpty) {
@@ -1042,6 +1066,20 @@ class FlozController extends ChangeNotifier {
     isImporting = true;
     notifyListeners();
     try {
+      final known = subscriptions.where((s) => s.url == text).firstOrNull;
+      locked = locked || known?.locked == true;
+      if (locked) {
+        await DeviceVault.secret('storage');
+        customName = known?.name ?? customName;
+        if (NoriCryptoLink.isSubscriptionUrl(text)) {
+          final base = (customName ?? '').trim().isEmpty ? 'Защищённая подписка' : customName!.trim();
+          customName = base;
+          var n = 2;
+          while (customName == 'Вручную' || subscriptions.any((s) => s.name == customName && s.url != text)) {
+            customName = '$base · ${n++}';
+          }
+        }
+      }
       if (NoriCryptoLink.isSubscriptionUrl(text)) {
         final hasCustomName = customName?.trim().isNotEmpty ?? false;
         final groupName = hasCustomName
@@ -1060,18 +1098,24 @@ class FlozController extends ChangeNotifier {
         if (res.nodes.isEmpty) {
           return 'Подписка загружена, но серверы (Xray JSON / VLESS / VMess / Trojan / SS / HY2) не найдены';
         }
+        if (resolvedName == 'Вручную' || subscriptions.any((s) => s.name == resolvedName && s.locked && s.url != text)) {
+          return 'Укажите другое название подписки';
+        }
         final oldGroupNames = subscriptions
             .where((s) => s.url.trim() == text)
             .map((s) => s.name)
             .toSet();
+        final nodes = locked ? [
+          for (var i = 0; i < res.nodes.length; i++) _protect(res.nodes[i],number:i+1),
+        ] : res.nodes;
         restoreFavorites(
           servers.where((s) => oldGroupNames.contains(s.group)),
-          res.nodes,
+          nodes,
         );
         servers.removeWhere(
           (s) => s.isDemo || s.group == resolvedName || oldGroupNames.contains(s.group),
         );
-        servers.addAll(res.nodes);
+        servers.addAll(nodes);
         _dedupeServers();
         subscriptions.removeWhere((s) => s.isDemo || s.url.trim() == text || s.name == resolvedName);
         final finalCount = servers.where((s) => s.group == resolvedName).length;
@@ -1083,12 +1127,13 @@ class FlozController extends ChangeNotifier {
             id: newSubId,
             name: resolvedName,
             url: text,
+            locked: locked,
             updatedAt: DateTime.now(),
             count: finalCount > 0 ? finalCount : res.nodes.length,
             usedBytes: res.usedBytes,
             totalBytes: res.totalBytes,
             expireAt: res.expireAt,
-            announce: res.announce,
+            announce: locked ? '' : res.announce,
             updateIntervalHours: res.updateIntervalHours,
           ),
         );
@@ -1099,7 +1144,7 @@ class FlozController extends ChangeNotifier {
         activeServerId = firstInGroup.id;
         _lastPingAt = null;
         _rebuildCachedConfig();
-        await _persist();
+        await _persist(strict: locked);
         return 'Импортировано локаций: ${finalCount > 0 ? finalCount : res.nodes.length}';
       } else {
         // Always tag manual raw-link imports as "Вручную" so orphan cleanup never drops them.
@@ -1108,17 +1153,20 @@ class FlozController extends ChangeNotifier {
           return 'Формат не распознан. Поддерживаются Xray JSON, vless, vmess, trojan, ss, hy2.';
         }
         final beforeCount = servers.length;
-        servers.insertAll(0, parsed);
+        if (locked && parsed.length != 1) return 'Нужен один профиль';
+        servers.insertAll(0, locked ? [_protect(parsed.single,title:customName)] : parsed);
         _dedupeServers();
         final added = servers.length - beforeCount;
         activeServerId = servers.first.id;
+        settings.autoPickFastest = false;
         _rebuildCachedConfig();
-        await _persist();
+        await _persist(strict: locked);
         return added > 0
             ? 'Добавлено локаций: $added'
             : 'Эти локации уже добавлены (дубликаты пропущены)';
       }
     } catch (e, st) {
+      if (locked) return 'Не удалось импортировать защищённый профиль';
       _emitError('subscription', 'Ошибка загрузки подписки', e, st);
       return 'Ошибка импорта: $e';
     } finally {
@@ -1131,7 +1179,7 @@ class FlozController extends ChangeNotifier {
     if (sub.isDemo) {
       return 'Это демо-подписка — добавьте свою ссылку подписки';
     }
-    return importInput(sub.url, customName: sub.name);
+    return importInput(sub.url, customName: sub.name, locked: sub.locked);
   }
 
   void deleteServer(String id) {

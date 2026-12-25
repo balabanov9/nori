@@ -11,6 +11,12 @@ import '../widgets/press_scale.dart';
 
 /// Clean Apple iOS 26 Liquid Glass viewer & validated editor for active Xray JSON config.
 Future<void> showFlozConfigSheet(BuildContext context, FlozController ctrl) {
+  if (ctrl.activeServer?.locked == true) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Защищённый профиль. Просмотр и экспорт отключены.')),
+    );
+    return Future.value();
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -30,7 +36,7 @@ class _FlozConfigSheet extends StatefulWidget {
 }
 
 class _FlozConfigSheetState extends State<_FlozConfigSheet> {
-  late String _shownJson = widget.ctrl.generateXrayJson(pretty: true);
+  late String _shownJson = widget.ctrl.configForDisplay();
   late final TextEditingController _editCtrl =
       TextEditingController(text: _shownJson);
   bool _editing = false;
@@ -69,7 +75,7 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
       return;
     }
     setState(() {
-      _shownJson = widget.ctrl.generateXrayJson(pretty: true);
+      _shownJson = widget.ctrl.configForDisplay();
       _error = null;
       _editing = false;
     });
@@ -78,7 +84,7 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
   Future<void> _resetToAuto() async {
     await widget.ctrl.clearCustomXrayJson();
     if (!mounted) return;
-    final fresh = widget.ctrl.generateXrayJson(pretty: true, ignoreCustom: true);
+    final fresh = widget.ctrl.configForDisplay();
     setState(() {
       _shownJson = fresh;
       _editCtrl.text = fresh;
