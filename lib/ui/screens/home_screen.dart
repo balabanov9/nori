@@ -53,10 +53,9 @@ class HomeScreen extends StatelessWidget {
     final node = ctrl.activeServer;
     final personal = ctrl.personalProfiles;
     final index = personal.indexWhere((s) => s.id == node?.id);
-    final sub = index < 0 ? ctrl.primarySub : null;
+    final sub = ctrl.primarySub;
     void step(int direction) {
-      final next = index < 0 ? (direction > 0 ? 0 : personal.length - 1)
-          : (index + direction) % personal.length;
+      final next = (index + direction) % personal.length;
       if (next != index) ctrl.selectServer(personal[next].id);
     }
     final isOn = ctrl.status == TunnelStatus.connected;
@@ -108,24 +107,28 @@ class HomeScreen extends StatelessWidget {
               ],
             ),
 
-            if (personal.isNotEmpty) ...[
+            if (sub == null && index >= 0) ...[
               const SizedBox(height: 10),
               LiquidGlass(
                 borderRadius: 24, shadow: false,
                 tint: const Color(0x2438BDF8), tintBottom: const Color(0x12152136),
                 rimColor: const Color(0x4438BDF8),
                 child: Row(children: [
-                  IconButton(tooltip:'Предыдущий профиль', icon:const Icon(Icons.chevron_left_rounded),
+                  if (personal.length > 1) IconButton(tooltip:'Предыдущий профиль', icon:const Icon(Icons.chevron_left_rounded),
                     onPressed:()=>step(-1), color:FlozColors.mintSoft),
                   Expanded(child: PressScale(
                     onTap:()=>_showSubscriptionSwitcher(context,ctrl),
                     child: Padding(padding:const EdgeInsets.symmetric(vertical:12),
-                      child:Text(index < 0 ? 'Личные конфиги · ${personal.length}' :
-                        'Личные конфиги · ${index+1}/${personal.length}',
+                      child:Row(mainAxisAlignment: MainAxisAlignment.center,children:[
+                        if (personal.length == 1) const Icon(Icons.layers_rounded,size:17,color:FlozColors.mintSoft),
+                        if (personal.length == 1) const SizedBox(width:8),
+                        Flexible(child: Text('Личные конфиги · ${index+1}/${personal.length}',
                         textAlign:TextAlign.center,maxLines:1,overflow:TextOverflow.ellipsis,
                         style:const TextStyle(fontWeight:FontWeight.w600,fontSize:14,color:FlozColors.ink))),
+                        if(personal.length == 1) const Icon(Icons.unfold_more_rounded,color:FlozColors.mintSoft,size:17),
+                      ])),
                   )),
-                  IconButton(tooltip:'Следующий профиль',icon:const Icon(Icons.chevron_right_rounded),
+                  if (personal.length > 1) IconButton(tooltip:'Следующий профиль',icon:const Icon(Icons.chevron_right_rounded),
                     onPressed:()=>step(1),color:FlozColors.mintSoft),
                 ]),
               ),
@@ -134,7 +137,7 @@ class HomeScreen extends StatelessWidget {
               const SizedBox(height: 14),
               PressScale(
                 scale: 0.985,
-                onTap: (ctrl.subscriptions.length >= 2 || sub.announce.isNotEmpty)
+                onTap: (personal.isNotEmpty || ctrl.subscriptions.length >= 2 || sub.announce.isNotEmpty)
                     ? () => _showSubscriptionSwitcher(context, ctrl)
                     : null,
                 child: LiquidGlass(
@@ -159,7 +162,7 @@ class HomeScreen extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (ctrl.subscriptions.length >= 2) ...[
+                          if (ctrl.subscriptions.length >= 2 || personal.isNotEmpty) ...[
                             const SizedBox(width: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
@@ -175,7 +178,7 @@ class HomeScreen extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    '${ctrl.primarySubIndex + 1}/${ctrl.subscriptions.length}',
+                                    ctrl.subscriptions.length > 1 ? '${ctrl.primarySubIndex + 1}/${ctrl.subscriptions.length}' : 'Профили',
                                     style: const TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
@@ -601,7 +604,7 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
     builder: (ctx) {
       final bottomPad = MediaQuery.paddingOf(ctx).bottom;
       final personal = ctrl.personalProfiles;
-      final activeId = ctrl.activeServer?.group == 'Вручную' ? null : ctrl.primarySub?.id;
+      final activeId = ctrl.primarySub?.id;
       return Padding(
         padding: EdgeInsets.fromLTRB(12, 0, 12, 14 + bottomPad),
         child: ConstrainedBox(
@@ -658,7 +661,7 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
                     itemBuilder: (_, i) {
                       if(i < personal.length) {
                         final profile=personal[i];
-                        final checked=profile.id==ctrl.activeServer?.id;
+                        final checked=activeId==null && profile.id==ctrl.activeServer?.id;
                         return PressScale(
                           onTap:(){
                             if(!checked) ctrl.selectServer(profile.id);
@@ -699,12 +702,7 @@ Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl
                         scale: 0.985,
                         onTap: () {
                           HapticFeedback.selectionClick();
-                          final wasPersonal = ctrl.activeServer?.group == 'Вручную';
                           ctrl.selectSubscription(s.id);
-                          if (wasPersonal && ctrl.activeServer?.group == 'Вручную') {
-                            final target = ctrl.servers.where((node) => node.group == s.name).firstOrNull;
-                            if (target != null) ctrl.selectServer(target.id);
-                          }
                           Navigator.of(ctx).pop();
                         },
                         child: AnimatedContainer(

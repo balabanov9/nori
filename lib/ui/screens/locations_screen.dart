@@ -554,7 +554,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              'ДОСТУПНЫЕ СЕРВЕРЫ · ${filtered.length}',
+                              sub == null ? 'ЛИЧНЫЕ КОНФИГИ · ${filtered.length}' : 'ДОСТУПНЫЕ СЕРВЕРЫ · ${filtered.length}',
                               style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,
@@ -612,9 +612,9 @@ class _LocationsScreenState extends State<LocationsScreen> {
                               onTap: () async {
                                 final ok = await showFlozAppleDialog<bool>(
                                   context: context,
-                                  title: 'Очистить список?',
+                                  title: 'Удалить личные конфиги?',
                                   message:
-                                      'Все локации (${scopedServers.length}) будут удалены с устройства.',
+                                      'Личные конфиги (${scopedServers.length}) будут удалены. Подписки сохранятся.',
                                   secondaryLabel: 'Отмена',
                                   secondaryValue: false,
                                   primaryLabel: 'Удалить',
@@ -622,7 +622,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                                   primaryDestructive: true,
                                 );
                                 if (ok == true) {
-                                  await widget.ctrl.clearAllServers();
+                                  await widget.ctrl.clearPersonalProfiles();
                                 }
                               },
                               child: Container(

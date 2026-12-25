@@ -208,7 +208,10 @@ class _FlozShellState extends State<FlozShell>
             onOpenChecks: () => _selectTab(2),
             onOpenImport: () => showFlozImportSheet(context, widget.ctrl),
           ),
-        1 => LocationsScreen(key: const ValueKey('tab_1'), ctrl: widget.ctrl),
+        1 => KeyedSubtree(
+            key: const ValueKey('tab_1'),
+            child: LocationsScreen(key: ValueKey(widget.ctrl.primarySub?.id), ctrl: widget.ctrl),
+          ),
         2 => ChecksScreen(key: const ValueKey('tab_2'), ctrl: widget.ctrl),
         3 => RoutesScreen(key: const ValueKey('tab_3'), ctrl: widget.ctrl),
         _ => SettingsScreen(key: const ValueKey('tab_4'), ctrl: widget.ctrl),

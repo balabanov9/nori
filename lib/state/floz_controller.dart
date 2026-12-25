@@ -97,6 +97,7 @@ class FlozController extends ChangeNotifier {
       }
     }
     final grp = activeServer?.group;
+    if (grp == 'Вручную') return null;
     if (grp != null && grp.isNotEmpty) {
       for (final s in subscriptions) {
         if (s.name == grp) return s;
@@ -112,13 +113,17 @@ class FlozController extends ChangeNotifier {
     return i >= 0 ? i : 0;
   }
 
-  /// Servers belonging to the currently active subscription (+ manual imports if any).
-  /// Prevents servers from inactive subscriptions from mixing into Locations, pings, or auto-pick.
+  // The viewed group can differ from the live tunnel until reconnection.
+  // Never fall back to another profile when a subscription is empty.
   List<ServerNode> get visibleServers {
-    final sub = primarySub;
-    if (sub == null) return servers;
-    final scoped = servers.where((x) => x.group == sub.name || x.group == 'Вручную').toList();
-    return scoped.isNotEmpty ? scoped : servers;
+    final group = primarySub?.name ?? (subscriptions.isEmpty ? activeServer?.group : null);
+    return servers.where((node) => node.group == (group ?? 'Вручную')).toList();
+  }
+
+  int _scopeRevision = 0;
+  void _invalidateScope() {
+    _scopeRevision++;
+    _lastPingAt = null;
   }
 
   /// Switches the viewed subscription (Home quota card + Locations list) WITHOUT
@@ -127,7 +132,7 @@ class FlozController extends ChangeNotifier {
     final idx = subscriptions.indexWhere((s) => s.id == subId);
     if (idx < 0) return;
     selectedSubscriptionId = subId;
-    _lastPingAt = null;
+    _invalidateScope();
     if (status == TunnelStatus.disconnected) {
       final sub = subscriptions[idx];
       final matching = servers.where((s) => s.group == sub.name).toList();
@@ -531,6 +536,7 @@ class FlozController extends ChangeNotifier {
       status = TunnelStatus.connecting;
       if (snap.nodeId.isNotEmpty && servers.any((s) => s.id == snap.nodeId)) {
         activeServerId = snap.nodeId;
+        _rebuildCachedConfig();
       }
       notifyListeners();
       return;
@@ -541,6 +547,7 @@ class FlozController extends ChangeNotifier {
       status = TunnelStatus.connected;
       if (snap.nodeId.isNotEmpty && servers.any((s) => s.id == snap.nodeId)) {
         activeServerId = snap.nodeId;
+        _rebuildCachedConfig();
       }
       final elapsed = snap.startedAtMs > 0
           ? Duration(
@@ -572,6 +579,7 @@ class FlozController extends ChangeNotifier {
         lastVpnError = activeServer?.locked == true ? 'Ошибка подключения к защищённому профилю' : snap.error;
         _emitError('xray', 'Сбой туннеля Xray', lastVpnError!);
       }
+      _alignAfterDisconnect();
       checkXrayCore();
       notifyListeners();
     }
@@ -774,6 +782,10 @@ class FlozController extends ChangeNotifier {
   }
 
   void selectServer(String id) {
+    final node = servers.where((s) => s.id == id).firstOrNull;
+    if (node == null) return;
+    selectedSubscriptionId = subscriptions.where((s) => s.name == node.group).firstOrNull?.id;
+    _invalidateScope();
     activeServerId = id;
     // Remember manual user choice — stop auto-picking fastest on next connect
     settings.autoPickFastest = false;
@@ -796,6 +808,18 @@ class FlozController extends ChangeNotifier {
 
   bool get canAttemptConnection => kIsWeb || NativeStatusBridge.supportsVpn;
 
+  // The live tunnel may point to a different group while browsing. Once
+  // disconnected, align the connection button and cached JSON with the view.
+  void _alignAfterDisconnect() {
+    final sub = primarySub;
+    if (sub == null || activeServer?.group == sub.name) return;
+    final next = visibleServers.firstOrNull;
+    if (next == null) return;
+    activeServerId = next.id;
+    _rebuildCachedConfig();
+    _schedulePersist();
+  }
+
   void _stopSession() {
     _request++;
     _sessionTimer?.cancel();
@@ -804,6 +828,7 @@ class FlozController extends ChangeNotifier {
     sessionDuration = Duration.zero;
     sessionDurationNotifier.value = Duration.zero;
     status = TunnelStatus.disconnected;
+    _alignAfterDisconnect();
     if (NativeStatusBridge.isIOS) xrayStatus = _iosStatus;
     if (NativeStatusBridge.supportsVpn) {
       unawaited(NativeStatusBridge.stopVpn());
@@ -863,7 +888,12 @@ class FlozController extends ChangeNotifier {
     var node = activeServer;
     if (node == null) return;
     final scoped = visibleServers;
-    if (scoped.isNotEmpty && !scoped.any((s) => s.id == node!.id)) {
+    if (scoped.isEmpty) {
+      lastVpnError = 'В выбранном профиле нет серверов';
+      notifyListeners();
+      return;
+    }
+    if (!scoped.any((s) => s.id == node!.id)) {
       node = scoped.first;
       activeServerId = node.id;
       _rebuildCachedConfig();
@@ -880,12 +910,13 @@ class FlozController extends ChangeNotifier {
     // Fast-connect: run real Xray URL-test if pings are missing OR older than 10 minutes
     final attempt = ++_request;
     final prevId = activeServerId;
+    final profileId = primarySub?.id;
     var target = node;
     if (settings.autoPickFastest) {
       final hasFreshPing = !isPingingAll &&
           _lastPingAt != null &&
           DateTime.now().difference(_lastPingAt!) < const Duration(minutes: 10) &&
-          servers.any(
+          scoped.any(
             (s) => !_isBypassNode(s) && s.pingMs != null && s.pingMs! > 0 && s.pingMs! < 5000,
           );
       if (isPingingAll) {
@@ -899,12 +930,18 @@ class FlozController extends ChangeNotifier {
       } else if (!hasFreshPing &&
           NativeStatusBridge.supportsVpn &&
           !node.isDemo &&
-          servers.length > 1) {
+          scoped.length > 1) {
         status = TunnelStatus.connecting;
         notifyListeners();
         await pingAll().timeout(const Duration(seconds: 16), onTimeout: () {});
         // Abort cleanly if user pressed disconnect while probing
         if (attempt != _request || status != TunnelStatus.connecting) return;
+      }
+      if (profileId != primarySub?.id) {
+        status = TunnelStatus.disconnected;
+        _alignAfterDisconnect();
+        notifyListeners();
+        return;
       }
       final best = pickFastestNode();
       // iOS uses TCP timing only. UDP-only servers may have no sample.
@@ -917,7 +954,7 @@ class FlozController extends ChangeNotifier {
         }
       } else if (NativeStatusBridge.isSupported &&
           !node.isDemo &&
-          servers.length > 1) {
+          scoped.length > 1) {
         status = TunnelStatus.disconnected;
         lastVpnError =
             'Ни один сервер не отвечает (н/д). Проверь сеть или выбери локацию вручную.';
@@ -1052,6 +1089,7 @@ class FlozController extends ChangeNotifier {
     String? customName,
     bool allowCustomKeys = false,
     bool locked = false,
+    SubscriptionInfo? refreshOf,
   }) async {
     final text = raw.trim();
     if (text.isEmpty) {
@@ -1092,37 +1130,58 @@ class FlozController extends ChangeNotifier {
           sendHwid: settings.sendHwid,
           preferGroup: hasCustomName,
         );
-        final resolvedName = hasCustomName
+        if (refreshOf != null && !subscriptions.contains(refreshOf)) {
+          return 'Подписка уже обновлена или удалена';
+        }
+        final current = subscriptions.where((s) => s.url.trim() == text).firstOrNull;
+        locked = locked || current?.locked == true;
+        final previousActive = activeServer;
+        final originalName = hasCustomName
             ? customName!.trim()
             : (res.profileTitle ?? groupName);
         if (res.nodes.isEmpty) {
           return 'Подписка загружена, но серверы (Xray JSON / VLESS / VMess / Trojan / SS / HY2) не найдены';
         }
-        if (resolvedName == 'Вручную' || subscriptions.any((s) => s.name == resolvedName && s.locked && s.url != text)) {
-          return 'Укажите другое название подписки';
+        // Older snapshots use the group title as a foreign key. Keep it
+        // unique even for different URLs returning the same profile-title.
+        final base = originalName.trim().isEmpty ? groupName : originalName.trim();
+        var resolvedName = base;
+        var suffix = 2;
+        while (resolvedName.toLowerCase() == 'вручную' ||
+            subscriptions.any((sub) => sub.url != text &&
+                sub.name.toLowerCase() == resolvedName.toLowerCase())) {
+          resolvedName = '$base · ${suffix++}';
         }
-        final oldGroupNames = subscriptions
-            .where((s) => s.url.trim() == text)
-            .map((s) => s.name)
-            .toSet();
-        final nodes = locked ? [
-          for (var i = 0; i < res.nodes.length; i++) _protect(res.nodes[i],number:i+1),
-        ] : res.nodes;
+        final oldGroupNames = {if (current != null) current.name};
+        final previous = {
+          for (final node in servers.where((s) => oldGroupNames.contains(s.group)))
+            _serverDedupKey(node): node,
+        };
+        final nodes = <ServerNode>[];
+        for (final item in res.nodes) {
+          final node = locked ? _protect(item, number: nodes.length+1) : item;
+          final old = previous[_serverDedupKey(node)];
+          nodes.add(ServerNode.fromJson({
+            ...node.toJson(), 'group': resolvedName,
+            if (old != null) 'id': old.id,
+            if (old != null) 'pingMs': old.pingMs,
+          }));
+        }
         restoreFavorites(
           servers.where((s) => oldGroupNames.contains(s.group)),
           nodes,
         );
         servers.removeWhere(
-          (s) => s.isDemo || s.group == resolvedName || oldGroupNames.contains(s.group),
+          (s) => s.isDemo || oldGroupNames.contains(s.group),
         );
         servers.addAll(nodes);
         _dedupeServers();
-        subscriptions.removeWhere((s) => s.isDemo || s.url.trim() == text || s.name == resolvedName);
+        final position = current == null ? 0 : subscriptions.indexOf(current);
+        subscriptions.removeWhere((s) => s.isDemo || s.url.trim() == text);
         final finalCount = servers.where((s) => s.group == resolvedName).length;
-        final newSubId = 'sub_${DateTime.now().microsecondsSinceEpoch}';
-        selectedSubscriptionId = newSubId;
+        final newSubId = current?.id ?? 'sub_${DateTime.now().microsecondsSinceEpoch}';
         subscriptions.insert(
-          0,
+          position.clamp(0, subscriptions.length),
           SubscriptionInfo(
             id: newSubId,
             name: resolvedName,
@@ -1137,12 +1196,15 @@ class FlozController extends ChangeNotifier {
             updateIntervalHours: res.updateIntervalHours,
           ),
         );
-        final firstInGroup = servers.firstWhere(
-          (s) => s.group == resolvedName,
-          orElse: () => servers.first,
-        );
-        activeServerId = firstInGroup.id;
-        _lastPingAt = null;
+        final replacesActive = previousActive == null || previousActive.isDemo ||
+            oldGroupNames.contains(previousActive.group);
+        if (refreshOf == null) selectedSubscriptionId = newSubId;
+        if ((refreshOf == null && status == TunnelStatus.disconnected) || replacesActive) {
+          final kept = servers.where((node) =>
+              node.id == previousActive?.id && node.group == resolvedName).firstOrNull;
+          activeServerId = kept?.id ?? nodes.first.id;
+        }
+        if (primarySub?.id == newSubId) _invalidateScope();
         _rebuildCachedConfig();
         await _persist(strict: locked);
         return 'Импортировано локаций: ${finalCount > 0 ? finalCount : res.nodes.length}';
@@ -1157,8 +1219,12 @@ class FlozController extends ChangeNotifier {
         servers.insertAll(0, locked ? [_protect(parsed.single,title:customName)] : parsed);
         _dedupeServers();
         final added = servers.length - beforeCount;
-        activeServerId = servers.first.id;
-        settings.autoPickFastest = false;
+        if (status == TunnelStatus.disconnected) {
+          selectedSubscriptionId = null;
+          _invalidateScope();
+          activeServerId = servers.first.id;
+          settings.autoPickFastest = false;
+        }
         _rebuildCachedConfig();
         await _persist(strict: locked);
         return added > 0
@@ -1179,16 +1245,20 @@ class FlozController extends ChangeNotifier {
     if (sub.isDemo) {
       return 'Это демо-подписка — добавьте свою ссылку подписки';
     }
-    return importInput(sub.url, customName: sub.name, locked: sub.locked);
+    return importInput(sub.url, customName: sub.name, locked: sub.locked, refreshOf: sub);
   }
 
   void deleteServer(String id) {
     if (activeServer?.id == id && status != TunnelStatus.disconnected) {
       _stopSession();
     }
+    final group = activeServer?.group;
     servers.removeWhere((s) => s.id == id);
+    _invalidateScope();
     if (activeServerId == id) {
-      activeServerId = servers.isEmpty ? null : servers.first.id;
+      final next = servers.where((node) => node.group == group).firstOrNull ?? servers.firstOrNull;
+      activeServerId = next?.id;
+      selectedSubscriptionId = subscriptions.where((s) => s.name == next?.group).firstOrNull?.id;
     }
     for (final sub in subscriptions) {
       sub.count = servers.where((x) => x.group == sub.name).length;
@@ -1198,14 +1268,15 @@ class FlozController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Removes all servers (and stops the active tunnel if running).
-  Future<void> clearAllServers() async {
-    if (status != TunnelStatus.disconnected) {
-      _stopSession();
+  Future<void> clearPersonalProfiles() async {
+    final wasPersonal = activeServer?.group == 'Вручную';
+    if (wasPersonal && status != TunnelStatus.disconnected) _stopSession();
+    servers.removeWhere((s) => s.group == 'Вручную');
+    if (wasPersonal) {
+      selectedSubscriptionId = subscriptions.firstOrNull?.id;
+      activeServerId = servers.where((s) => s.group == primarySub?.name).firstOrNull?.id;
     }
-    servers.clear();
-    subscriptions.clear();
-    activeServerId = null;
+    _invalidateScope();
     lastVpnError = null;
     _rebuildCachedConfig();
     await _persist();
@@ -1216,23 +1287,14 @@ class FlozController extends ChangeNotifier {
   /// nodes from older versions whose group differed from the subscription's current title).
   /// Preserves manually pasted keys ("Вручную") and stops VPN if the active node is removed.
   Future<void> deleteSubscription(SubscriptionInfo sub) async {
-    final targetName = sub.name.trim().toLowerCase();
-    final targetHost = Uri.tryParse(sub.url.trim())?.host.trim().toLowerCase() ?? '';
-    subscriptions.removeWhere(
-      (x) => x.id == sub.id || (sub.url.trim().isNotEmpty && x.url.trim() == sub.url.trim()),
-    );
-    final remainingNames = subscriptions.map((x) => x.name.trim().toLowerCase()).toSet();
-
-    final removedIds = servers.where((s) {
-      final g = s.group.trim().toLowerCase();
-      if (sub.isDemo && s.isDemo) return true;
-      if (targetName.isNotEmpty && g == targetName) return true;
-      if (targetHost.isNotEmpty && g == targetHost) return true;
-      // Clean orphaned subscription nodes (e.g. after profile-title rename in older versions),
-      // while preserving keys pasted manually by the user ("Вручную").
-      if (g != 'вручную' && !remainingNames.contains(g)) return true;
-      return false;
-    }).map((s) => s.id).toSet();
+    if (!subscriptions.any((s) => s.id == sub.id)) return;
+    if (selectedSubscriptionId == sub.id) selectedSubscriptionId = null;
+    _invalidateScope();
+    subscriptions.removeWhere((x) => x.id == sub.id);
+    final remainingNames = subscriptions.map((x) => x.name).toSet();
+    final removedIds = servers.where((node) =>
+        node.group != 'Вручную' && !remainingNames.contains(node.group))
+        .map((node) => node.id).toSet();
 
     final activeRemoved = activeServerId != null && removedIds.contains(activeServerId);
     servers.removeWhere((s) => removedIds.contains(s.id));
@@ -1243,7 +1305,9 @@ class FlozController extends ChangeNotifier {
       if (status != TunnelStatus.disconnected) {
         _stopSession();
       }
-      activeServerId = servers.isEmpty ? null : servers.first.id;
+      final next = servers.where((node) => node.group == primarySub?.name).firstOrNull ?? servers.firstOrNull;
+      activeServerId = next?.id;
+      selectedSubscriptionId = subscriptions.where((s) => s.name == next?.group).firstOrNull?.id;
       lastVpnError = null;
     }
     _rebuildCachedConfig();
@@ -1285,6 +1349,7 @@ class FlozController extends ChangeNotifier {
   /// for all protocols (incl. Hysteria2 UDP/QUIC, xHTTP, gRPC, WS, Reality, Trojan).
   /// Falls back to TCP ping on Web/tests or if the embedded test binary cannot start.
   Future<void> pingAll() async {
+    final revision = _scopeRevision;
     final target = visibleServers;
     if (isPingingAll || target.isEmpty) return;
     isPingingAll = true;
@@ -1331,6 +1396,7 @@ class FlozController extends ChangeNotifier {
         }));
       }
 
+      if (revision != _scopeRevision) return;
       _lastPingAt = DateTime.now();
       if (settings.autoPickFastest && status == TunnelStatus.disconnected) {
         final best = pickFastestNode();

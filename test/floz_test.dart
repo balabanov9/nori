@@ -357,6 +357,31 @@ void main() {
     expect(find.byTooltip('Убрать из избранного'), findsOneWidget);
   });
 
+  testWidgets('one profile header, mixed subscription and manual round trip', (tester) async {
+    final ctrl = FlozController();
+    addTearDown(ctrl.dispose);
+    final sub = ctrl.subscriptions.single;
+    final personal = LinkParser.parseMany('vless://p@pl.example:443#PL', group: 'Вручную').single;
+    ctrl.servers.add(personal);
+    await pumpPhone(tester,ctrl);
+    expect(find.textContaining('Личные конфиги ·'), findsNothing);
+    expect(find.text('Профили'), findsOneWidget);
+    await tester.tap(find.text('Профили'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PL').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Личные конфиги · 1/1'), findsOneWidget);
+    expect(find.text(sub.name),findsNothing);
+    expect(ctrl.visibleServers.single.id,personal.id);
+    await tester.tap(find.text('Личные конфиги · 1/1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(sub.name).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Профили'),findsOneWidget);
+    expect(find.textContaining('Личные конфиги ·'),findsNothing);
+    expect(ctrl.visibleServers.length,sub.count);
+  });
+
   testWidgets('renders all 12 public-clean Nori golden screenshots', (tester) async {
     final c1 = FlozController();
     await pumpPhone(tester, c1, tab: 0);
