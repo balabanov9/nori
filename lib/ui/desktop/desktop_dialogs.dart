@@ -88,7 +88,7 @@ Future<bool> showMacConfirmDialog(
   final accent = destructive ? FlozColors.coral : FlozColors.mint;
   final res = await showMacGlassDialog<bool>(
     context,
-    maxWidth: 344,
+    maxWidth: 388,
     builder: (ctx) => Padding(
       padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
       child: Column(

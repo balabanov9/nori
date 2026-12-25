@@ -17,6 +17,9 @@ Future<void> _loadRealFonts() async {
   final loader = FontLoader('Roboto');
   const candidates = [
     '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    r'C:\Windows\Fonts\segoeui.ttf',
+    r'C:\Windows\Fonts\segoeuib.ttf',
+    r'C:\Windows\Fonts\arial.ttf',
     '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
     '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',
     '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf',
@@ -248,12 +251,34 @@ proxies:
     await tester.pump(const Duration(milliseconds: 180));
     final ctx = tester.element(find.byType(NoriDesktopShell));
     showMacImportDialog(ctx, ctrl);
-    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Добавить профиль'), findsOneWidget);
     if (Platform.isLinux) {
       await expectLater(
         find.byType(MaterialApp),
         matchesGoldenFile('goldens/desktop/desktop_05_dialog.png'),
+      );
+    }
+    Navigator.of(ctx).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // 6th screenshot: macOS Liquid Glass Admin Confirm Alert Dialog
+    showMacConfirmDialog(
+      ctx,
+      icon: Icons.admin_panel_settings_rounded,
+      title: 'Нужны права администратора',
+      message: 'Режим TUN (WinTUN) создаёт виртуальный сетевой адаптер Windows. Перезапустить Nori с правами администратора?',
+      confirmLabel: 'Перезапустить',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Нужны права администратора'), findsOneWidget);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/desktop/desktop_06_confirm.png'),
       );
     }
   });
