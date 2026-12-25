@@ -21,7 +21,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<void> _loadRealFonts() async {
-  const base = '/opt/flutter/bin/cache/artifacts/material_fonts';
+  final root = Platform.environment['FLUTTER_ROOT'] ?? '/opt/flutter';
+  final base = '$root/bin/cache/artifacts/material_fonts';
   if (!Directory(base).existsSync()) return;
 
   final roboto = FontLoader('Roboto');

@@ -111,6 +111,8 @@ class ChecksScreen extends StatelessWidget {
 
     final routeBadge = ctrl.checksArePreviewSample
         ? 'Пример интерфейса · подключите подписку'
+        : ctrl.xrayStatus.packetTunnel
+            ? 'Туннель iOS · по правилам маршрутизации'
         : ctrl.xrayStatus.httpUp
             ? 'Проверка идёт через защищённый туннель'
             : 'Обычная сеть (без VPN)';

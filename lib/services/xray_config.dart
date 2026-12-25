@@ -5,6 +5,32 @@ import 'country_detector.dart';
 
 /// Builds fast-connect Xray-core JSON configs and parses Xray JSON outbounds.
 class XrayConfigBuilder {
+  /// MXray injects its own in_proxy TUN. Only adapt Nori-generated routing.
+  static String forPacketTunnel(String raw, {required bool custom}) {
+    final config = jsonDecode(raw) as Map<String, dynamic>;
+    final outbounds = config['outbounds'];
+    if (outbounds is! List || outbounds.isEmpty) {
+      throw const FormatException('Нет исходящего подключения Xray');
+    }
+    config.remove('inbounds');
+    if (!custom) {
+      config.remove('api');
+      final rules = config['routing']['rules'] as List;
+      rules.removeWhere((rule) => rule['outboundTag'] == 'api');
+      // Send device DNS queries to the configured Xray resolver. Only match
+      // packets arriving from the TUN, never the resolver's own traffic.
+      outbounds.add({'tag': 'device-dns', 'protocol': 'dns'});
+      rules.insert(0, {
+        'type': 'field',
+        'inboundTag': ['in_proxy'],
+        'network': 'tcp,udp',
+        'port': '53',
+        'outboundTag': 'device-dns',
+      });
+    }
+    return jsonEncode(config);
+  }
+
   static String buildJson({
     required ServerNode? active,
     required List<ServerNode> servers,

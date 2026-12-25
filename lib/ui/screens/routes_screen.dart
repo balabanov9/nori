@@ -540,8 +540,8 @@ class _RoutesScreenState extends State<RoutesScreen> {
                 value: s.tcpFastOpen,
                 onChanged: (v) => widget.ctrl.updateSettings((x) => x.tcpFastOpen = v),
               ),
-              const Divider(indent: 57),
-              _switchRow(
+              if (!NativeStatusBridge.isIOS) const Divider(indent: 57),
+              if (!NativeStatusBridge.isIOS) _switchRow(
                 icon: Icons.layers_rounded,
                 badgeColor: const Color(0xFFB57C28),
                 title: 'Защита всех приложений',
@@ -558,8 +558,8 @@ class _RoutesScreenState extends State<RoutesScreen> {
                 value: s.blockQuic,
                 onChanged: (v) => widget.ctrl.updateSettings((x) => x.blockQuic = v),
               ),
-              const Divider(indent: 57),
-              PressScale(
+              if (!NativeStatusBridge.isIOS) const Divider(indent: 57),
+              if (!NativeStatusBridge.isIOS) PressScale(
                 scale: 0.985,
                 onTap: () => _showSplitTunnelSheet(context),
                 child: Padding(

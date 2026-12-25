@@ -67,17 +67,19 @@ class DisplayPerfInfo {
   final double maxRefreshRate;
 }
 
-/// Bridge to Android native FlozVpnService (embedded XTLS/Xray-core +
-/// hev-socks5-tunnel VpnService + monochrome F status icon + camera island + OTA installer).
-/// Safely no-ops on Web, Linux, and widget tests.
+/// VPN controls are shared with iOS. [isSupported] gates Android-only services
+/// such as the APK installer, notification island and per-app routing.
 class NativeStatusBridge {
   static const _channel = MethodChannel('org.flozvpn/native_status');
 
   static bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  static bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  static bool get supportsVpn => isSupported || isIOS;
+
   static void listenVpnState(void Function(NativeVpnSnapshot snap) onState) {
-    if (!isSupported) return;
+    if (!supportsVpn) return;
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onVpnStateChanged') {
         final args = call.arguments as Map<dynamic, dynamic>?;
@@ -94,15 +96,17 @@ class NativeStatusBridge {
     required String nodeName,
     String nodeId = '',
     required int socksPort,
+    required String dnsServer,
     required int startedAtMs,
     required bool islandEnabled,
     bool tunMode = true,
     List<String> disallowedApps = const [],
   }) async {
-    if (!isSupported) return 'unsupported';
+    if (!supportsVpn) return 'unsupported';
     try {
       return await _channel.invokeMethod<String>('startVpn', {
             'configJson': configJson,
+            if (isIOS) 'dnsServer': dnsServer,
             'country': country,
             'nodeName': nodeName,
             'nodeId': nodeId,
@@ -113,21 +117,22 @@ class NativeStatusBridge {
             'tunMode': tunMode,
             'disallowedApps': disallowedApps.join(','),
           }) ??
-          'started';
+          (isIOS ? 'error:Нет ответа от VPN на iPhone' : 'started');
     } catch (e) {
+      if (isIOS) return 'error:Не удалось связаться с VPN на iPhone';
       return 'error:$e';
     }
   }
 
   static Future<void> stopVpn() async {
-    if (!isSupported) return;
+    if (!supportsVpn) return;
     try {
       await _channel.invokeMethod('stopVpn');
     } catch (_) {}
   }
 
   static Future<bool> isVpnRunning() async {
-    if (!isSupported) return false;
+    if (!supportsVpn) return false;
     try {
       return await _channel.invokeMethod<bool>('isVpnRunning') ?? false;
     } catch (_) {
@@ -136,7 +141,7 @@ class NativeStatusBridge {
   }
 
   static Future<NativeVpnSnapshot?> getVpnState() async {
-    if (!isSupported) return null;
+    if (!supportsVpn) return null;
     try {
       final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getVpnState');
       return NativeVpnSnapshot.fromMap(raw);

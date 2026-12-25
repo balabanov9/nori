@@ -63,6 +63,7 @@ class XrayProbeStatus {
     required this.httpUp,
     required this.apiUp,
     required this.label,
+    this.packetTunnel = false,
   });
 
   final bool socksUp;
@@ -70,5 +71,6 @@ class XrayProbeStatus {
   final bool apiUp;
   final String label;
 
-  bool get isReady => socksUp && httpUp;
+  final bool packetTunnel;
+  bool get isReady => packetTunnel || (socksUp && httpUp);
 }

@@ -196,7 +196,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   Widget build(BuildContext context) {
     final s = ctrl.settings;
-    final coreOnline = ctrl.xrayStatus.isReady;
+    final coreOnline = ctrl.canAttemptConnection && ctrl.xrayStatus.isReady;
 
     return SafeArea(
       bottom: false,
@@ -221,7 +221,11 @@ class _SettingsScreenState extends State<SettingsScreen>
 
               IosGroup(
                 header: 'Статус защиты',
-                footer: NativeStatusBridge.isSupported
+                footer: !ctrl.canAttemptConnection
+                    ? 'В этой сборке доступен только интерфейс. Трафик устройства не защищён.'
+                    : NativeStatusBridge.isIOS
+                    ? 'При первом подключении разрешите iOS добавить конфигурацию VPN. Запускайте VPN из Nori.'
+                    : NativeStatusBridge.supportsVpn
                     ? 'Ядро Xray вшито и готово к работе. Добавьте подписку через «+» и нажмите «Подключить».'
                     : 'Это веб-превью интерфейса. В Android APK уже вшито ядро Xray и системный туннель.',
                 children: [
@@ -246,9 +250,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                               Text(
                                 coreOnline
                                     ? 'Движок VPN запущен'
-                                    : NativeStatusBridge.isSupported
+                                    : NativeStatusBridge.supportsVpn
                                         ? 'Ядро Xray вшито · готово'
-                                        : 'Веб-режим (Xray в Android APK)',
+                                        : ctrl.canAttemptConnection
+                                            ? 'Веб-режим (Xray в Android APK)'
+                                            : 'VPN недоступен',
                                 style: const TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,
@@ -256,10 +262,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                               ),
                               Text(
                                 coreOnline
-                                    ? 'Трафик шифруется через туннель'
-                                    : NativeStatusBridge.isSupported
+                                    ? 'Туннель активен · действуют правила маршрутизации'
+                                    : NativeStatusBridge.isIOS
+                                        ? 'Network Extension · iOS'
+                                    : NativeStatusBridge.supportsVpn
                                         ? 'v26.12.22 · arm64-v8a'
-                                        : 'Запустится на телефоне при подключении',
+                                        : ctrl.canAttemptConnection
+                                            ? 'Запустится на телефоне при подключении'
+                                            : 'Туннель не подключён',
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: FlozColors.secondary,
@@ -673,8 +683,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ],
                     ),
                   ),
-                  const Divider(indent: 57),
-                  PressScale(
+                  if (ctrl.canAttemptConnection && !NativeStatusBridge.isIOS) const Divider(indent: 57),
+                  if (ctrl.canAttemptConnection && !NativeStatusBridge.isIOS) PressScale(
                     scale: 0.985,
                     onTap: _runUpdateCheck,
                     child: Padding(
@@ -784,7 +794,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           ),
                           const SizedBox(width: 13),
                           Text(
-                            NativeStatusBridge.isSupported
+                            NativeStatusBridge.supportsVpn
                                 ? 'Сбросить данные'
                                 : 'Сбросить к демо-данным',
                             style: const TextStyle(
@@ -1009,8 +1019,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ),
                       ),
                     ),
-                    const Divider(indent: 57),
-                    PressScale(
+                    if (ctrl.canAttemptConnection && !NativeStatusBridge.isIOS) const Divider(indent: 57),
+                    if (ctrl.canAttemptConnection && !NativeStatusBridge.isIOS) PressScale(
                       scale: 0.985,
                       onTap: () => showFlozUpdateSheet(context),
                       child: const Padding(
