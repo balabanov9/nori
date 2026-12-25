@@ -74,6 +74,7 @@ class NativeStatusBridge {
   static bool _handlerInstalled = false;
   static void Function(NativeVpnSnapshot snap)? _vpnStateListener;
   static void Function(String uri)? _deepLinkListener;
+  static final Map<int, void Function(String id, int pingMs)> _urlTestListeners = {};
   static final List<String> _bufferedDeepLinks = [];
 
   static bool get isSupported =>
@@ -101,6 +102,15 @@ class NativeStatusBridge {
           listener(uri);
         } else {
           _bufferedDeepLinks.add(uri);
+        }
+      } else if (call.method == 'onUrlTestProgress') {
+        final args = call.arguments as Map<dynamic, dynamic>?;
+        if (args == null) return;
+        final runId = (args['runId'] as num?)?.toInt();
+        final id = args['id']?.toString();
+        final pingMs = (args['pingMs'] as num?)?.toInt();
+        if (runId != null && id != null && pingMs != null) {
+          _urlTestListeners[runId]?.call(id, pingMs);
         }
       }
     });
@@ -350,21 +360,36 @@ class NativeStatusBridge {
     } catch (_) {}
   }
 
-  /// Real end-to-end URL-test (gstatic generate_204) via temporary embedded libxray.so.
+  /// Cancels any active batch URL-test and terminates its temporary libxray.so process.
+  static Future<void> cancelUrlTest() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('cancelUrlTest');
+    } catch (_) {}
+  }
+
+  /// Real end-to-end unified-delay URL-test via temporary embedded libxray.so.
+  /// Streams individual node scores through [onProgress] as soon as each responds.
   /// Returns null on unsupported platforms or if the test core failed to start.
   static Future<Map<String, int>?> urlTestNodes(
     List<Map<String, String>> nodes, {
     int timeoutMs = 3500,
-    String url = 'https://www.gstatic.com/generate_204',
+    int? runId,
+    void Function(String id, int pingMs)? onProgress,
   }) async {
     if (!isSupported || nodes.isEmpty) return null;
+    final effectiveRunId = runId ?? DateTime.now().microsecondsSinceEpoch.remainder(1 << 30);
+    if (onProgress != null) {
+      _ensureChannelHandler();
+      _urlTestListeners[effectiveRunId] = onProgress;
+    }
     try {
       final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
         'urlTestNodes',
         {
           'nodes': nodes,
           'timeoutMs': timeoutMs,
-          'url': url,
+          'runId': effectiveRunId,
         },
       );
       if (raw == null) return null;
@@ -375,6 +400,8 @@ class NativeStatusBridge {
       return out;
     } catch (_) {
       return null;
+    } finally {
+      _urlTestListeners.remove(effectiveRunId);
     }
   }
 

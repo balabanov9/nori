@@ -53,6 +53,10 @@ class FlozController extends ChangeNotifier {
   double refreshRateHz = 0;
   double maxRefreshRateHz = 0;
   bool isPingingAll = false;
+  int pingTotal = 0;
+  int pingCompleted = 0;
+  final Set<String> _pingingNodeIds = {};
+  int _pingRunSeq = 0;
   bool isImporting = false;
   bool checkingCore = false;
   bool isCheckingServices = false;
@@ -62,6 +66,8 @@ class FlozController extends ChangeNotifier {
   DateTime? lastCheckAt;
   String? cachedXrayJson;
   String? customXrayJson;
+
+  bool isPingingNode(String id) => _pingingNodeIds.contains(id);
 
   bool get hasCustomXray =>
       activeServer?.locked != true && customXrayJson != null && customXrayJson!.trim().isNotEmpty;
@@ -124,6 +130,26 @@ class FlozController extends ChangeNotifier {
   void _invalidateScope() {
     _scopeRevision++;
     _lastPingAt = null;
+    if (isPingingAll) {
+      cancelPingAll(notify: false);
+    }
+  }
+
+  /// Immediately stops an in-progress batch ping and terminates its native libxray probe.
+  void cancelPingAll({bool notify = true}) {
+    if (!isPingingAll && _pingingNodeIds.isEmpty) return;
+    _pingRunSeq++;
+    isPingingAll = false;
+    pingTotal = 0;
+    pingCompleted = 0;
+    _pingingNodeIds.clear();
+    if (NativeStatusBridge.isSupported) {
+      unawaited(NativeStatusBridge.cancelUrlTest());
+    }
+    if (notify) {
+      _haptic();
+      notifyListeners();
+    }
   }
 
   /// Switches the viewed subscription (Home quota card + Locations list) WITHOUT
@@ -933,7 +959,7 @@ class FlozController extends ChangeNotifier {
           scoped.length > 1) {
         status = TunnelStatus.connecting;
         notifyListeners();
-        await pingAll().timeout(const Duration(seconds: 16), onTimeout: () {});
+        await pingAll(timeoutMs: 3000).timeout(const Duration(seconds: 14), onTimeout: () {});
         // Abort cleanly if user pressed disconnect while probing
         if (attempt != _request || status != TunnelStatus.connecting) return;
       }
@@ -1316,51 +1342,102 @@ class FlozController extends ChangeNotifier {
   }
 
   Future<void> pingOne(ServerNode node, {bool notify = true, bool save = true}) async {
-    if (node.isDemo) {
-      node.pingMs = null;
-      if (notify) notifyListeners();
-      await Future<void>.delayed(const Duration(milliseconds: 420));
-      node.pingMs = 24 + (node.hashCode.abs() % 64);
-      if (notify) notifyListeners();
-      return;
-    }
+    if (_pingingNodeIds.contains(node.id)) return;
+    _pingingNodeIds.add(node.id);
     node.pingMs = null;
     if (notify) notifyListeners();
-    if (NativeStatusBridge.isSupported) {
-      final res = await NativeStatusBridge.urlTestNodes([
-        {
-          'id': node.id,
-          'outboundJson': XrayConfigBuilder.buildOutboundJson(node, settings),
-        },
-      ]);
-      if (res != null && res.containsKey(node.id)) {
-        node.pingMs = res[node.id];
+    try {
+      if (node.isDemo) {
+        await Future<void>.delayed(const Duration(milliseconds: 360));
+        node.pingMs = 24 + (node.hashCode.abs() % 64);
+        return;
+      }
+      if (NativeStatusBridge.isSupported) {
+        final res = await NativeStatusBridge.urlTestNodes(
+          [
+            {
+              'id': node.id,
+              'outboundJson': XrayConfigBuilder.buildOutboundJson(node, settings),
+            },
+          ],
+          timeoutMs: 3500,
+        );
+        if (res != null && res.containsKey(node.id)) {
+          node.pingMs = res[node.id];
+        } else {
+          node.pingMs = await PingService.tcpPing(node.host, node.port);
+        }
       } else {
         node.pingMs = await PingService.tcpPing(node.host, node.port);
       }
-    } else {
-      node.pingMs = await PingService.tcpPing(node.host, node.port);
+      if (save) await _persist();
+    } finally {
+      _pingingNodeIds.remove(node.id);
+      if (notify) notifyListeners();
     }
-    if (save) await _persist();
-    if (notify) notifyListeners();
   }
 
-  /// Measures REAL end-to-end latency (gstatic generate_204) via temporary embedded libxray.so
-  /// for all protocols (incl. Hysteria2 UDP/QUIC, xHTTP, gRPC, WS, Reality, Trojan).
-  /// Falls back to TCP ping on Web/tests or if the embedded test binary cannot start.
-  Future<void> pingAll() async {
-    final revision = _scopeRevision;
+  /// FlClashX/Mihomo-style unified-delay streaming URL-test:
+  /// - Android: single-inbound libxray.so persistent-socket unified delay, streaming
+  ///   individual node RTTs live as soon as each responds (100–300 ms).
+  /// - iOS/fallback: DNS-pre-resolved bounded-concurrency TCP ping pool with live callbacks.
+  /// - Tapping again cancels cleanly via [cancelPingAll].
+  Future<void> pingAll({int timeoutMs = 3500}) async {
     final target = visibleServers;
     if (isPingingAll || target.isEmpty) return;
+
+    final revision = _scopeRevision;
+    final runId = ++_pingRunSeq;
+    final byId = {for (final n in target) n.id: n};
+
     isPingingAll = true;
-    // Reset pingMs so every visible server row plays its spinning animation during URL-test!
+    pingTotal = target.length;
+    pingCompleted = 0;
+    _pingingNodeIds
+      ..clear()
+      ..addAll(byId.keys);
     for (final node in target) {
       node.pingMs = null;
     }
     notifyListeners();
+
+    var lastUiTick = DateTime.fromMillisecondsSinceEpoch(0);
+    Timer? flushTimer;
+    void scheduleUiFlush({bool immediate = false}) {
+      if (runId != _pingRunSeq || revision != _scopeRevision) return;
+      final now = DateTime.now();
+      if (immediate || now.difference(lastUiTick) >= const Duration(milliseconds: 55)) {
+        flushTimer?.cancel();
+        flushTimer = null;
+        lastUiTick = now;
+        notifyListeners();
+      } else {
+        flushTimer ??= Timer(const Duration(milliseconds: 55), () {
+          flushTimer = null;
+          if (runId == _pingRunSeq && revision == _scopeRevision) {
+            lastUiTick = DateTime.now();
+            notifyListeners();
+          }
+        });
+      }
+    }
+
+    void recordScore(String id, int ms) {
+      if (runId != _pingRunSeq || revision != _scopeRevision) return;
+      final node = byId[id];
+      if (node == null) return;
+      node.pingMs = ms;
+      if (_pingingNodeIds.remove(id)) {
+        pingCompleted++;
+      }
+      scheduleUiFlush(immediate: _pingingNodeIds.isEmpty);
+    }
+
     try {
       final realNodes = target.where((s) => !s.isDemo).toList();
+      final demoNodes = target.where((s) => s.isDemo).toList();
       Map<String, int>? xrayResults;
+
       if (NativeStatusBridge.isSupported && realNodes.isNotEmpty) {
         final payload = realNodes
             .map((s) => {
@@ -1368,35 +1445,46 @@ class FlozController extends ChangeNotifier {
                   'outboundJson': XrayConfigBuilder.buildOutboundJson(s, settings),
                 })
             .toList();
-        xrayResults = await NativeStatusBridge.urlTestNodes(payload, timeoutMs: 5000);
+        xrayResults = await NativeStatusBridge.urlTestNodes(
+          payload,
+          timeoutMs: timeoutMs,
+          runId: runId,
+          onProgress: recordScore,
+        );
       }
+
+      if (runId != _pingRunSeq || revision != _scopeRevision) return;
 
       if (xrayResults != null) {
         for (final node in realNodes) {
-          node.pingMs = xrayResults[node.id] ?? -1;
+          if (_pingingNodeIds.contains(node.id)) {
+            recordScore(node.id, xrayResults[node.id] ?? -1);
+          }
         }
-        // Any demo nodes (if mixed) keep demo ping behavior
-        for (final node in target.where((s) => s.isDemo)) {
-          node.pingMs = 24 + (node.hashCode.abs() % 64);
+        for (final node in demoNodes) {
+          recordScore(node.id, 24 + (node.hashCode.abs() % 64));
         }
       } else {
-        var lastUiTick = DateTime.now();
-        await Future.wait(target.map((node) async {
-          if (node.isDemo) {
-            await Future<void>.delayed(const Duration(milliseconds: 220));
-            node.pingMs = 24 + (node.hashCode.abs() % 64);
-          } else {
-            node.pingMs = await PingService.tcpPing(node.host, node.port);
-          }
-          final now = DateTime.now();
-          if (now.difference(lastUiTick) >= const Duration(milliseconds: 180)) {
-            lastUiTick = now;
-            notifyListeners();
-          }
-        }));
+        if (realNodes.isNotEmpty) {
+          await PingService.tcpPingBatch(
+            realNodes.map((n) => (id: n.id, host: n.host, port: n.port)).toList(),
+            timeout: Duration(milliseconds: timeoutMs.clamp(1200, 3500)),
+            concurrency: 12,
+            isCancelled: () => runId != _pingRunSeq || revision != _scopeRevision,
+            onResult: recordScore,
+          );
+        }
+        if (demoNodes.isNotEmpty) {
+          await Future.wait(demoNodes.map((node) async {
+            await Future<void>.delayed(
+              Duration(milliseconds: 90 + (node.hashCode.abs() % 180)),
+            );
+            recordScore(node.id, 24 + (node.hashCode.abs() % 64));
+          }));
+        }
       }
 
-      if (revision != _scopeRevision) return;
+      if (runId != _pingRunSeq || revision != _scopeRevision) return;
       _lastPingAt = DateTime.now();
       if (settings.autoPickFastest && status == TunnelStatus.disconnected) {
         final best = pickFastestNode();
@@ -1407,8 +1495,14 @@ class FlozController extends ChangeNotifier {
       }
       await _persist();
     } finally {
-      isPingingAll = false;
-      notifyListeners();
+      flushTimer?.cancel();
+      if (runId == _pingRunSeq) {
+        isPingingAll = false;
+        pingTotal = 0;
+        pingCompleted = 0;
+        _pingingNodeIds.clear();
+        notifyListeners();
+      }
     }
   }
 
@@ -1463,6 +1557,7 @@ class FlozController extends ChangeNotifier {
   }
 
   Future<void> resetDemoData() async {
+    cancelPingAll(notify: false);
     _stopSession();
     _persistTimer?.cancel();
     selectedSubscriptionId = null;
@@ -1491,6 +1586,7 @@ class FlozController extends ChangeNotifier {
 
   @override
   void dispose() {
+    cancelPingAll(notify: false);
     _request++;
     _sessionTimer?.cancel();
     _connectTimer?.cancel();

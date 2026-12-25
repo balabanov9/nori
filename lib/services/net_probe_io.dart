@@ -4,12 +4,62 @@ import 'dart:io';
 
 import '../models/floz_models.dart';
 
-Future<int> tcpPingImpl(String host, int port, Duration timeout) async {
+/// Pre-resolves [host] BEFORE starting the RTT stopwatch so DNS lookup latency
+/// never pollutes server ping. Uses an optional per-batch [dnsCache] to avoid
+/// redundant lookups when multiple nodes share the same domain.
+Future<int> tcpPingImpl(
+  String host,
+  int port,
+  Duration timeout, {
+  Map<String, Future<InternetAddress?>>? dnsCache,
+}) async {
   if (host.isEmpty || port <= 0 || port > 65535) return -1;
+
+  InternetAddress? addr = InternetAddress.tryParse(host);
+  if (addr == null) {
+    final lookupFuture = dnsCache != null
+        ? dnsCache.putIfAbsent(host, () => _resolveHost(host, timeout))
+        : _resolveHost(host, timeout);
+    addr = await lookupFuture;
+    if (addr == null) return -1;
+  }
+
+  final first = await _connectOnce(addr, port, timeout);
+  if (first <= 0) return -1;
+  // Eliminate single-packet jitter spikes with one fast confirmation probe when slow.
+  if (first > 200 && timeout.inMilliseconds >= 1200) {
+    final second = await _connectOnce(
+      addr,
+      port,
+      Duration(milliseconds: (timeout.inMilliseconds * 0.65).round().clamp(600, 1800)),
+    );
+    if (second > 0 && second < first) return second;
+  }
+  return first;
+}
+
+Future<InternetAddress?> _resolveHost(String host, Duration timeout) async {
+  try {
+    final addrs = await InternetAddress.lookup(host).timeout(timeout);
+    if (addrs.isEmpty) return null;
+    for (final a in addrs) {
+      if (a.type == InternetAddressType.IPv4) return a;
+    }
+    return addrs.first;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<int> _connectOnce(
+  InternetAddress addr,
+  int port,
+  Duration timeout,
+) async {
   final sw = Stopwatch()..start();
   Socket? sock;
   try {
-    sock = await Socket.connect(host, port, timeout: timeout);
+    sock = await Socket.connect(addr, port, timeout: timeout);
     sw.stop();
     return sw.elapsedMilliseconds.clamp(1, 9999);
   } catch (_) {
@@ -17,6 +67,42 @@ Future<int> tcpPingImpl(String host, int port, Duration timeout) async {
   } finally {
     sock?.destroy();
   }
+}
+
+/// Runs bounded-concurrency TCP pings with shared DNS pre-resolution and live
+/// per-node progress callbacks (prevents socket flooding on 50+ node lists).
+Future<Map<String, int>> tcpPingBatchImpl(
+  List<({String id, String host, int port})> targets, {
+  Duration timeout = const Duration(milliseconds: 2200),
+  int concurrency = 12,
+  bool Function()? isCancelled,
+  void Function(String id, int pingMs)? onResult,
+}) async {
+  final results = <String, int>{};
+  if (targets.isEmpty) return results;
+
+  final dnsCache = <String, Future<InternetAddress?>>{};
+  var cursor = 0;
+  final workers = targets.length < concurrency ? targets.length : concurrency;
+
+  Future<void> worker() async {
+    while (cursor < targets.length) {
+      if (isCancelled?.call() == true) return;
+      final item = targets[cursor++];
+      final ms = await tcpPingImpl(
+        item.host,
+        item.port,
+        timeout,
+        dnsCache: dnsCache,
+      );
+      if (isCancelled?.call() == true) return;
+      results[item.id] = ms;
+      onResult?.call(item.id, ms);
+    }
+  }
+
+  await Future.wait(List.generate(workers, (_) => worker()));
+  return results;
 }
 
 Future<bool> isLocalPortOpenImpl(int port) async {

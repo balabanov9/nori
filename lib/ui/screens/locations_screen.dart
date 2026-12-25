@@ -479,14 +479,54 @@ class _LocationsScreenState extends State<LocationsScreen> {
                       ),
                       const Spacer(),
                       PressScale(
-                        scale: 0.88,
-                        onTap: widget.ctrl.isPingingAll ? null : widget.ctrl.pingAll,
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: widget.ctrl.isPingingAll
-                              ? const CupertinoActivityIndicator(radius: 9)
-                              : const Icon(Icons.speed_rounded, color: FlozColors.mintSoft),
-                        ),
+                        scale: 0.90,
+                        onTap: widget.ctrl.isPingingAll
+                            ? widget.ctrl.cancelPingAll
+                            : widget.ctrl.pingAll,
+                        child: widget.ctrl.isPingingAll
+                            ? Container(
+                                margin: const EdgeInsets.only(right: 4),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: FlozColors.mint.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(99),
+                                  border: Border.all(
+                                    color: FlozColors.mint.withValues(alpha: 0.42),
+                                    width: 0.85,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const CupertinoActivityIndicator(
+                                      radius: 7.5,
+                                      color: FlozColors.mintSoft,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      widget.ctrl.pingTotal > 0
+                                          ? '${widget.ctrl.pingCompleted}/${widget.ctrl.pingTotal}'
+                                          : 'Пинг…',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: FlozColors.mintSoft,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    const Icon(
+                                      Icons.close_rounded,
+                                      size: 14,
+                                      color: FlozColors.secondary,
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : const Padding(
+                                padding: EdgeInsets.all(8),
+                                child: Icon(Icons.speed_rounded, color: FlozColors.mintSoft),
+                              ),
                       ),
                       PressScale(
                         scale: 0.88,
@@ -723,15 +763,15 @@ class _LocationsScreenState extends State<LocationsScreen> {
             )
           else if (filtered.isEmpty)
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(18, 0, 18, 112),
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 112),
               sliver: SliverToBoxAdapter(
                 child: LiquidGlass(
                   borderRadius: 22,
                   shadow: false,
-                  tint: Color(0x1E152236),
-                  tintBottom: Color(0x12121A17),
-                  rimColor: Color(0x36FFFFFF),
-                  padding: EdgeInsets.all(20),
+                  tint: const Color(0x1E152236),
+                  tintBottom: const Color(0x12121A17),
+                  rimColor: const Color(0x36FFFFFF),
+                  padding: const EdgeInsets.all(20),
                   child: Center(
                     child: Text(
                       _responsive ? 'Нет ответов. Нажмите спидометр, чтобы проверить пинг.'
@@ -759,8 +799,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                     isFirst: isFirst,
                     isLast: isLast,
                     selected: selected,
-                    // Spin ONLY while an active pingAll is running — never spin infinitely at idle!
-                    pinging: widget.ctrl.isPingingAll && node.pingMs == null,
+                    pinging: widget.ctrl.isPingingNode(node.id),
                     onTap: () => widget.ctrl.selectServer(node.id),
                     onFavorite: () => widget.ctrl.toggleFavorite(node),
                     onPing: () => widget.ctrl.pingOne(node),
@@ -1008,7 +1047,7 @@ class _SubscriptionCardState extends State<_SubscriptionCard>
                     tween: Tween<double>(begin: 0, end: sub.usageRatio),
                     duration: const Duration(milliseconds: 520),
                     curve: Curves.easeOutCubic,
-                    builder: (_, v, __) => LinearProgressIndicator(
+                    builder: (_, v, _) => LinearProgressIndicator(
                       value: v,
                       minHeight: 5,
                       backgroundColor: const Color(0x18FFFFFF),
@@ -1106,7 +1145,7 @@ class _SubscriptionCardState extends State<_SubscriptionCard>
                 borderRadius: BorderRadius.circular(22),
                 child: AnimatedBuilder(
                   animation: _shimmer,
-                  builder: (_, __) => FractionallySizedBox(
+                  builder: (_, _) => FractionallySizedBox(
                     widthFactor: 0.45,
                     alignment: Alignment(-1.8 + _shimmer.value * 3.6, 0),
                     child: const DecoratedBox(

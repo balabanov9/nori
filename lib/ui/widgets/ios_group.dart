@@ -361,6 +361,8 @@ class ProtocolTag extends StatelessWidget {
   }
 }
 
+/// Frosted Apple Liquid Glass latency badge with calibrated 3-bar signal strength
+/// for unified-delay RTT (Ice Cyan <150ms, Amber 150-349ms, Coral >=350ms / timeout).
 class LatencyLabel extends StatelessWidget {
   const LatencyLabel({super.key, required this.pingMs});
 
@@ -369,31 +371,101 @@ class LatencyLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ms = pingMs;
-    final String text;
-    final Color color;
     if (ms == null) {
-      text = '—';
-      color = FlozColors.tertiary;
-    } else if (ms < 0) {
-      text = 'н/д';
-      color = FlozColors.coral;
-    } else {
-      text = '$ms мс';
-      // Calibrated for real end-to-end HTTPS URL-test RTT (not raw TCP handshake).
-      color = ms < 260
-          ? FlozColors.mint
-          : ms < 650
-              ? FlozColors.amber
-              : FlozColors.coral;
+      return const Text(
+        '—',
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: FlozColors.tertiary,
+        ),
+      );
     }
-    return Text(
-      text,
-      style: TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: color,
-        fontFeatures: const [FontFeature.tabularFigures()],
+
+    final bool offline = ms < 0;
+    final int bars = offline ? 0 : (ms < 150 ? 3 : (ms < 350 ? 2 : 1));
+    final Color color = offline
+        ? FlozColors.coral
+        : (bars == 3
+            ? FlozColors.mint
+            : (bars == 2 ? FlozColors.amber : FlozColors.coral));
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 180),
+      switchInCurve: Curves.easeOutCubic,
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.92, end: 1.0).animate(anim),
+          child: child,
+        ),
       ),
+      child: Container(
+        key: ValueKey(ms),
+        padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.13),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: color.withValues(alpha: 0.34),
+            width: 0.75,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (offline)
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color,
+                ),
+              )
+            else
+              _SignalBars(activeBars: bars, color: color),
+            const SizedBox(width: 5),
+            Text(
+              offline ? 'н/д' : '$ms мс',
+              style: TextStyle(
+                fontSize: 11.8,
+                fontWeight: FontWeight.w600,
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SignalBars extends StatelessWidget {
+  const _SignalBars({required this.activeBars, required this.color});
+
+  final int activeBars;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    const heights = [4.5, 7.5, 10.5];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: List.generate(3, (i) {
+        final lit = i < activeBars;
+        return Container(
+          width: 2.2,
+          height: heights[i],
+          margin: EdgeInsets.only(right: i == 2 ? 0 : 1.5),
+          decoration: BoxDecoration(
+            color: lit ? color : const Color(0x2EFFFFFF),
+            borderRadius: BorderRadius.circular(1.2),
+          ),
+        );
+      }),
     );
   }
 }
