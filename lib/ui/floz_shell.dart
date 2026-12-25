@@ -16,6 +16,7 @@ import 'widgets/about_sheet.dart';
 import 'widgets/apple_glass_dialog.dart';
 import 'widgets/error_report_sheet.dart';
 import 'widgets/liquid_glass.dart';
+import 'widgets/nori_crypto_sheet.dart';
 import 'widgets/update_sheet.dart';
 
 class FlozShell extends StatefulWidget {
@@ -43,6 +44,7 @@ class _FlozShellState extends State<FlozShell>
       ValueNotifier<double>(widget.initialIndex.toDouble());
   bool _lensDragging = false;
   bool _programmaticNav = false;
+  bool _deepLinkBusy = false;
   late final AnimationController _lensPop = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 260),
@@ -73,15 +75,29 @@ class _FlozShellState extends State<FlozShell>
     await NativeStatusBridge.checkAnnouncementsNow();
   }
 
+  void _onIncomingDeepLink(String uri) {
+    if (_deepLinkBusy || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _deepLinkBusy) return;
+      _deepLinkBusy = true;
+      try {
+        await handleNoriDeepLink(context, widget.ctrl, uri);
+      } finally {
+        _deepLinkBusy = false;
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _pageCtrl.addListener(_syncPageProgress);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _checkAnnouncements();
       if (!mounted) return;
-      // Nori is our own open-source client — no startup unofficial popup needed.
+      await NativeStatusBridge.listenDeepLinks(_onIncomingDeepLink);
+      if (mounted) await _checkAnnouncements();
     });
     // Allow direct browser previews (?preview=update | error | about | config | disclaimer)
     // while keeping auto-checks strictly disabled on normal launches.
@@ -146,6 +162,7 @@ class _FlozShellState extends State<FlozShell>
 
   @override
   void dispose() {
+    NativeStatusBridge.detachDeepLinks(_onIncomingDeepLink);
     WidgetsBinding.instance.removeObserver(this);
     _pageCtrl.removeListener(_syncPageProgress);
     _pageCtrl.dispose();

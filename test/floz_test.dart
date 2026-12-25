@@ -196,9 +196,10 @@ void main() {
     await tc.deleteSubscription(tc.subscriptions.first);
     expect(tc.subscriptions.isEmpty, isTrue);
     expect(tc.servers.isEmpty, isTrue);
-    // Public mode rejects raw vless:// keys; dev mode allows them.
-    final blockedMsg = await tc.importInput('vless://u@nl.example.com:443#NL', allowCustomKeys: false);
-    expect(blockedMsg.contains('https://'), isTrue);
+    // URI imports are public. Raw JSON still requires developer mode.
+    expect(await tc.importInput('{"outbounds":[]}'), contains('https://'));
+    expect(await tc.importInput('vless://u@nl.example.com:443#NL'), startsWith('Добавлено'));
+    expect(tc.visibleServers.single.group, 'Вручную');
     // Auto-pick skips operator/reserve nodes even if labeled EU.
     final sfo = ServerNode(
       id: 'sfo_eu_bypass_test',

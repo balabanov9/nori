@@ -10,6 +10,7 @@ import '../../services/update_service.dart';
 import '../../state/floz_controller.dart';
 import '../../theme/floz_theme.dart';
 import '../widgets/about_sheet.dart';
+import '../widgets/nori_crypto_sheet.dart';
 import '../widgets/error_report_sheet.dart';
 import '../widgets/ios_group.dart';
 import '../widgets/liquid_glass.dart';
@@ -621,6 +622,21 @@ class _SettingsScreenState extends State<SettingsScreen>
               const SizedBox(height: 20),
 
               // Clean public System & Updates section (no developer knobs exposed)
+              IosGroup(
+                header: 'Ссылки Nori',
+                children: [
+                  ListTile(
+                    leading: const SquircleIcon(
+                      icon: Icons.lock_outline_rounded,
+                      color: Color(0xFF0284C7),
+                    ),
+                    title: const Text('Зашифровать ссылку'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => showNoriEncryptSheet(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
               IosGroup(
                 header: 'Система и обновления',
                 footer:

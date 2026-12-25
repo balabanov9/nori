@@ -67,10 +67,14 @@ class DisplayPerfInfo {
   final double maxRefreshRate;
 }
 
-/// VPN controls are shared with iOS. [isSupported] gates Android-only services
-/// such as the APK installer, notification island and per-app routing.
+/// VPN controls and deep links are shared with iOS. [isSupported] gates Android-only
+/// services such as the APK installer, notification island and per-app routing.
 class NativeStatusBridge {
   static const _channel = MethodChannel('org.flozvpn/native_status');
+  static bool _handlerInstalled = false;
+  static void Function(NativeVpnSnapshot snap)? _vpnStateListener;
+  static void Function(String uri)? _deepLinkListener;
+  static final List<String> _bufferedDeepLinks = [];
 
   static bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -78,16 +82,69 @@ class NativeStatusBridge {
   static bool get isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   static bool get supportsVpn => isSupported || isIOS;
 
-  static void listenVpnState(void Function(NativeVpnSnapshot snap) onState) {
-    if (!supportsVpn) return;
+  static void _ensureChannelHandler() {
+    if (_handlerInstalled) return;
+    _handlerInstalled = true;
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onVpnStateChanged') {
         final args = call.arguments as Map<dynamic, dynamic>?;
-        onState(NativeVpnSnapshot.fromMap(args));
+        _vpnStateListener?.call(NativeVpnSnapshot.fromMap(args));
       } else if (call.method == 'onDisconnectTap') {
-        onState(const NativeVpnSnapshot(running: false, state: 'disconnected'));
+        _vpnStateListener?.call(
+          const NativeVpnSnapshot(running: false, state: 'disconnected'),
+        );
+      } else if (call.method == 'onDeepLink') {
+        final uri = call.arguments?.toString().trim() ?? '';
+        if (uri.isEmpty) return;
+        final listener = _deepLinkListener;
+        if (listener != null) {
+          listener(uri);
+        } else {
+          _bufferedDeepLinks.add(uri);
+        }
       }
     });
+  }
+
+  static void listenVpnState(void Function(NativeVpnSnapshot snap) onState) {
+    if (!supportsVpn) return;
+    _vpnStateListener = onState;
+    _ensureChannelHandler();
+  }
+
+  /// Registers a deep-link listener for `nori://` URIs and drains any pending launch URI.
+  static Future<void> listenDeepLinks(void Function(String uri) onLink) async {
+    if (!supportsVpn) return;
+    _deepLinkListener = onLink;
+    _ensureChannelHandler();
+    if (_bufferedDeepLinks.isNotEmpty) {
+      final pending = List<String>.from(_bufferedDeepLinks);
+      _bufferedDeepLinks.clear();
+      for (final uri in pending) {
+        onLink(uri);
+      }
+    }
+    final initial = await getInitialDeepLink();
+    if (initial != null && initial.isNotEmpty) {
+      onLink(initial);
+    }
+  }
+
+  static void detachDeepLinks(void Function(String uri) onLink) {
+    if (_deepLinkListener == onLink) {
+      _deepLinkListener = null;
+    }
+  }
+
+  static Future<String?> getInitialDeepLink() async {
+    if (!supportsVpn) return null;
+    try {
+      final raw = await _channel.invokeMethod<String>('getInitialDeepLink');
+      final trimmed = raw?.trim();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<String> startVpn({

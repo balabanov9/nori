@@ -26,7 +26,7 @@ flutter test --update-goldens
 
 ## 3. Сборка Android APK (`arm64-v8a`)
 ```bash
-flutter build apk --release --target-platform=android-arm64 --build-name=1.0.0 --build-number=1
+flutter build apk --release --target-platform=android-arm64
 ```
 Готовый файл появится в:
 ```

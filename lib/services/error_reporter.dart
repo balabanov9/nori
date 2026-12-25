@@ -10,8 +10,8 @@ import 'native_status_bridge.dart';
 /// Single source of truth for app version & company info across UI and crash reports.
 class FlozAppInfo {
   static const String appName = 'Nori';
-  static const String version = '1.0.13';
-  static const int buildNumber = 14;
+  static const String version = '1.0.14';
+  static const int buildNumber = 15;
   static const String coreVersion = 'Xray 26.12.22';
   static const String companyName = 'Nori Contributors';
   static const String companyNumber = 'MIT';
@@ -28,7 +28,7 @@ class ErrorSanitizer {
   static final List<(RegExp, String)> _rules = [
     (
       RegExp(
-        r'\b(?:vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic)://[^\s"\x27<>]+',
+        r'\b(?:nori|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic)://[^\s"\x27<>]+',
         caseSensitive: false,
       ),
       '[КЛЮЧ СКРЫТ]',

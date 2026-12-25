@@ -64,8 +64,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var pendingDeepLink: String? = null
+    private var deepLinkReady = false
+
+    private fun receiveDeepLink(source: Intent) {
+        if (source.action != Intent.ACTION_VIEW ||
+            !source.scheme.equals("nori", ignoreCase = true) ||
+            source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val link = source.dataString ?: return
+        if (deepLinkReady) {
+            statusChannel?.invokeMethod("onDeepLink", link)
+        } else {
+            pendingDeepLink = link
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveDeepLink(intent)
         requestOptimalRefreshRate()
         // Pre-create high-importance push channel so background FCM alerts display immediately on Android 8-16.
         AnnouncementJobService.ensureChannel(this)
@@ -84,6 +100,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        receiveDeepLink(intent)
         statusChannel?.invokeMethod("onVpnStateChanged", FlozVpnService.snapshotMap())
     }
 
@@ -153,6 +170,11 @@ class MainActivity : FlutterActivity() {
         statusChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         statusChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "getInitialDeepLink" -> {
+                    deepLinkReady = true
+                    result.success(pendingDeepLink)
+                    pendingDeepLink = null
+                }
                 "startVpn" -> {
                     val payload = mapOf(
                         "configJson" to (call.argument<String>("configJson") ?: ""),

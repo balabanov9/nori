@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 
 import '../../models/floz_models.dart';
 import '../../services/error_reporter.dart';
+import '../../services/nori_crypto_link.dart';
+import '../widgets/nori_crypto_sheet.dart';
 import '../../state/floz_controller.dart';
 import '../../theme/floz_theme.dart';
 import '../widgets/apple_glass_dialog.dart';
@@ -68,7 +70,7 @@ Widget buildFlozImportSheetBody(
                       ),
                       SizedBox(height: 16),
                       Text(
-                        'Загружаем вашу подписку...',
+                        'Импортируем...',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w600,
@@ -159,7 +161,7 @@ Widget buildFlozImportSheetBody(
                           const SizedBox(width: 11),
                           const Expanded(
                             child: Text(
-                              'Добавить подписку',
+                              'Добавить подписку или ключ',
                               style: TextStyle(
                                 fontSize: 19,
                                 fontWeight: FontWeight.w700,
@@ -212,7 +214,7 @@ Widget buildFlozImportSheetBody(
                       Text(
                         devMode
                             ? 'Режим разработчика: доступны ссылки https://, ключи и Xray JSON.'
-                            : 'Вставьте ссылку подписки (https://) — локации подгрузятся автоматически.',
+                            : 'Вставьте ссылку на подписку, ключ VPN или ссылку Nori.',
                         style: const TextStyle(
                           fontSize: 13,
                           color: FlozColors.secondary,
@@ -277,7 +279,7 @@ Widget buildFlozImportSheetBody(
                             filled: false,
                             hintText: devMode
                                 ? 'Ссылка https://..., ключ или Xray JSON'
-                                : 'https://...',
+                                : 'https://, vless://, nori://…',
                             border: InputBorder.none,
                             focusedBorder: InputBorder.none,
                           ),
@@ -345,10 +347,17 @@ Future<void> showFlozImportSheet(BuildContext context, FlozController ctrl) {
       return StatefulBuilder(
         builder: (ctx, setSheetState) {
           Future<void> submit() async {
+            final input = linkCtrl.text.trim();
+            if (NoriCryptoLink.isNoriUri(input)) {
+              final name = nameCtrl.text;
+              Navigator.of(ctx).pop();
+              await handleNoriDeepLink(context, ctrl, input, customName: name);
+              return;
+            }
             setSheetState(() => stage = 'loading');
             await Future<void>.delayed(const Duration(milliseconds: 350));
             final msg = await ctrl.importInput(
-              linkCtrl.text,
+              input,
               customName: nameCtrl.text,
               allowCustomKeys: ErrorReportService.instance.devModeEnabled,
             );
@@ -524,7 +533,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
-                                    Icons.bolt_rounded,
+                                    Icons.swap_vert_rounded,
                                     size: 13.5,
                                     color: _sortByPing ? FlozColors.mintSoft : FlozColors.secondary,
                                   ),

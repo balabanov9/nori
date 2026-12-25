@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/floz_models.dart';
 import '../services/link_parser.dart';
+import '../services/nori_crypto_link.dart';
 import '../services/native_status_bridge.dart';
 import '../services/ping_service.dart';
 import '../services/service_checker.dart';
@@ -1017,13 +1018,13 @@ class FlozController extends ChangeNotifier {
           : 'Вставьте ссылку подписки (начинается с https://)';
     }
     if (!allowCustomKeys &&
-        !(text.startsWith('https://') || text.startsWith('http://'))) {
-      return 'Вставьте ссылку подписки (начинается с https://)';
+        !NoriCryptoLink.isSupportedImportTarget(text)) {
+      return 'Вставьте ссылку подписки https:// или ключ VPN';
     }
     isImporting = true;
     notifyListeners();
     try {
-      if (text.startsWith('https://') || text.startsWith('http://')) {
+      if (NoriCryptoLink.isSubscriptionUrl(text)) {
         final hasCustomName = customName?.trim().isNotEmpty ?? false;
         final groupName = hasCustomName
             ? customName!.trim()

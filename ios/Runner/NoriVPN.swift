@@ -4,6 +4,9 @@ import UIKit
 
 @MainActor
 final class NoriVPN {
+    private static weak var shared: NoriVPN?
+    private static var pendingDeepLink: String?
+
     private let channel: FlutterMethodChannel
     private let providerID = Bundle.main.bundleIdentifier! + ".PacketTunnel"
     private var manager: NETunnelProviderManager?
@@ -12,6 +15,7 @@ final class NoriVPN {
     private var generation = 0
     private var preparing = false
     private var requested = false
+    private var deepLinkReady = false
     private var nodeID: String {
         get { UserDefaults.standard.string(forKey: "nori.vpn.node") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "nori.vpn.node") }
@@ -19,6 +23,7 @@ final class NoriVPN {
 
     init(messenger: FlutterBinaryMessenger) {
         channel = FlutterMethodChannel(name: "org.flozvpn/native_status", binaryMessenger: messenger)
+        Self.shared = self
         channel.setMethodCallHandler { [weak self] call, result in
             Task { @MainActor in
                 self?.handle(call, result)
@@ -39,8 +44,25 @@ final class NoriVPN {
         if let observer = observer { NotificationCenter.default.removeObserver(observer) }
     }
 
+    nonisolated static func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "nori" else { return }
+        let raw = url.absoluteString
+        Task { @MainActor in
+            if let vpn = shared, vpn.deepLinkReady {
+                vpn.channel.invokeMethod("onDeepLink", arguments: raw)
+            } else {
+                pendingDeepLink = raw
+            }
+        }
+    }
+
     private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
         switch call.method {
+        case "getInitialDeepLink":
+            deepLinkReady = true
+            let link = Self.pendingDeepLink
+            Self.pendingDeepLink = nil
+            result(link)
         case "getVpnState", "isVpnRunning":
             Task {
                 do {
