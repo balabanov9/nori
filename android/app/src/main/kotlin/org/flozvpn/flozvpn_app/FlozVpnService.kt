@@ -25,6 +25,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.net.TrafficStats
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
@@ -188,11 +189,56 @@ class FlozVpnService : VpnService() {
     private var islandTimerView: Chronometer? = null
     private var lastSubtitle: String = ""
     private var timerRunning: Boolean = false
+    private var lastRxBytes: Long = -1L
+    private var lastTxBytes: Long = -1L
+    private var lastSpeedTsMs: Long = 0L
+    private var rxSpeedBps: Long = 0L
+    private var txSpeedBps: Long = 0L
+
+    private fun resetSpeedStats() {
+        val uid = android.os.Process.myUid()
+        lastRxBytes = TrafficStats.getUidRxBytes(uid)
+        lastTxBytes = TrafficStats.getUidTxBytes(uid)
+        lastSpeedTsMs = SystemClock.elapsedRealtime()
+        rxSpeedBps = 0L
+        txSpeedBps = 0L
+    }
+
+    private fun sampleSpeedStats() {
+        val uid = android.os.Process.myUid()
+        val now = SystemClock.elapsedRealtime()
+        val rx = TrafficStats.getUidRxBytes(uid)
+        val tx = TrafficStats.getUidTxBytes(uid)
+        if (lastSpeedTsMs > 0L && lastRxBytes >= 0L && lastTxBytes >= 0L && rx >= 0L && tx >= 0L) {
+            val dtMs = (now - lastSpeedTsMs).coerceAtLeast(250L)
+            rxSpeedBps = ((rx - lastRxBytes).coerceAtLeast(0L) * 1000L) / dtMs
+            txSpeedBps = ((tx - lastTxBytes).coerceAtLeast(0L) * 1000L) / dtMs
+        }
+        lastRxBytes = rx
+        lastTxBytes = tx
+        lastSpeedTsMs = now
+    }
+
+    private fun formatSpeed(bps: Long): String {
+        if (bps < 512L) return "0 КБ/с"
+        val kb = bps / 1024.0
+        if (kb < 1000.0) {
+            val rounded = if (kb < 10.0) String.format("%.0f", kb.coerceAtLeast(1.0)) else String.format("%.0f", kb)
+            return "$rounded КБ/с"
+        }
+        val mb = kb / 1024.0
+        return if (mb < 10.0) {
+            String.format("%.1f МБ/с", mb)
+        } else {
+            String.format("%.0f МБ/с", mb)
+        }
+    }
     private val islandTimerRunnable = object : Runnable {
         override fun run() {
             if (!timerRunning || !running) return
+            sampleSpeedStats()
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm?.isInteractive != false && islandEnabled && foregroundShown) {
+            if (pm?.isInteractive != false && foregroundShown) {
                 try {
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(
@@ -207,6 +253,7 @@ class FlozVpnService : VpnService() {
 
     private fun startIslandTimer() {
         if (timerRunning) return
+        resetSpeedStats()
         timerRunning = true
         mainHandler.removeCallbacks(islandTimerRunnable)
         mainHandler.postDelayed(islandTimerRunnable, 1000L)
@@ -214,6 +261,9 @@ class FlozVpnService : VpnService() {
 
     private fun stopIslandTimer() {
         timerRunning = false
+        rxSpeedBps = 0L
+        txSpeedBps = 0L
+        lastSpeedTsMs = 0L
         mainHandler.removeCallbacks(islandTimerRunnable)
     }
 
@@ -836,17 +886,23 @@ class FlozVpnService : VpnService() {
         val shortTag = country.trim().uppercase().take(6).ifEmpty { "ON" }
         val flag = countryFlagEmoji(shortTag)
         val isConnecting = subtitle.startsWith("Подключаемся")
-        val cleanNode = stripLeadingFlags(subtitle).ifBlank { "Защита активна" }
+        val cleanNodeRaw = stripLeadingFlags(subtitle)
+            .replace(Regex("^#_\\S+\\s*"), "")
+            .trim()
+        val cleanNode = stripLeadingFlags(cleanNodeRaw).ifBlank { "Защита активна" }
+        val speedLine = "↓ ${formatSpeed(rxSpeedBps)}  ·  ↑ ${formatSpeed(txSpeedBps)}"
         // Keep header title short so it never collides with the chronometer (03:49) on OriginOS / OneUI.
         val titleText = if (shortTag.length == 2) "$flag $shortTag · Nori" else "Nori"
-        val bodyText = if (isConnecting) "Устанавливаем защищённый туннель" else cleanNode
+        val collapsedText = if (isConnecting) "Устанавливаем защищённый туннель" else "$cleanNode · $speedLine"
+        val expandedText = if (isConnecting) "Устанавливаем защищённый туннель" else "$cleanNode\n$speedLine"
 
         builder
             .setSmallIcon(R.drawable.ic_stat_floz)
             .setLargeIcon(makeCountryBadge(shortTag))
             .setColor(Color.parseColor("#38BDF8"))
             .setContentTitle(titleText)
-            .setContentText(bodyText)
+            .setContentText(collapsedText)
+            .setStyle(Notification.BigTextStyle().bigText(expandedText))
             .setSubText(shortTag)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
