@@ -276,8 +276,8 @@ class _FlozUpdateCardState extends State<FlozUpdateCard>
               const SizedBox(height: 4),
               Text(
                 m.sizeLabel.isNotEmpty
-                    ? 'FlozVPN ${m.version} · ${m.sizeLabel}'
-                    : 'FlozVPN ${m.version}',
+                    ? 'Nori ${m.version} · ${m.sizeLabel}'
+                    : 'Nori ${m.version}',
                 style: const TextStyle(
                   fontSize: 13,
                   color: FlozColors.secondary,
@@ -488,7 +488,7 @@ class _FlozUpdateCardState extends State<FlozUpdateCard>
                                         begin: Alignment.topLeft,
                                         end: Alignment.bottomRight,
                                         colors: [
-                                          Color(0xFF52F9B7),
+                                          Color(0xFF7DD3FC),
                                           FlozColors.mint,
                                           Color(0xFF0284C7),
                                         ],
@@ -507,7 +507,7 @@ class _FlozUpdateCardState extends State<FlozUpdateCard>
                                         style: TextStyle(
                                           fontSize: 15.5,
                                           fontWeight: FontWeight.w700,
-                                          color: Color(0xFF051810),
+                                          color: Color(0xFF041320),
                                         ),
                                       ),
                                     ),
@@ -640,7 +640,7 @@ class _UpdateBadgePainter extends CustomPainter {
     final List<Color> bgColors;
     switch (key) {
       case 'speed':
-        bgColors = const [Color(0xFF20F0A0), Color(0xFF0C8D5C)];
+        bgColors = const [Color(0xFF38BDF8), Color(0xFF0284C7)];
       case 'island':
         bgColors = const [Color(0xFF42AEFF), Color(0xFF1A5BA6)];
       case 'security':
@@ -711,7 +711,7 @@ class _UpdateBadgePainter extends CustomPainter {
           ..lineTo(w * 0.60, h * 0.48)
           ..lineTo(w * 0.51, h * 0.48)
           ..close();
-        canvas.drawPath(bolt, Paint()..color = const Color(0xFF0C8D5C));
+        canvas.drawPath(bolt, Paint()..color = const Color(0xFF0284C7));
 
       case 'island':
         final frame = RRect.fromRectAndRadius(

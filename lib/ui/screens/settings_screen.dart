@@ -1073,7 +1073,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
               const SizedBox(height: 18),
 
-              // Interactive Liquid Glass "About FlozVPN & FLOZ TECHNOLOGY LTD" footer trigger
+              // Interactive Liquid Glass "About Nori" footer trigger
               Center(
                 child: PressScale(
                   scale: 0.96,
@@ -1083,7 +1083,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     blur: 18,
                     shadow: false,
                     tint: const Color(0x16FFFFFF),
-                    tintBottom: const Color(0x0D111916),
+                    tintBottom: const Color(0x0F0A1220),
                     rimColor: const Color(0x28FFFFFF),
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     child: const Row(

@@ -28,7 +28,7 @@ Widget buildFlozImportSheetBody(
       12,
       12,
       12,
-      MediaQuery.of(ctx).viewInsets.bottom + 16,
+      MediaQuery.of(ctx).viewInsets.bottom + MediaQuery.viewPaddingOf(ctx).bottom + 16,
     ),
     child: LiquidGlass(
       borderRadius: 30,
@@ -36,7 +36,7 @@ Widget buildFlozImportSheetBody(
       blur: 14,
       emeraldGlow: true,
       tint: const Color(0xEE112035),
-      tintBottom: const Color(0xF60A110E),
+      tintBottom: const Color(0xF6070D17),
       rimColor: const Color(0x5AFFFFFF),
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
       child: AnimatedSwitcher(
@@ -146,7 +146,7 @@ Widget buildFlozImportSheetBody(
                         child: Container(
                           width: 40,
                           height: 4,
-                          margin: const EdgeInsets.only(bottom: 16),
+                          margin: const EdgeInsets.only(bottom: 18),
                           decoration: BoxDecoration(
                             color: const Color(0x40FFFFFF),
                             borderRadius: BorderRadius.circular(2),
@@ -212,7 +212,7 @@ Widget buildFlozImportSheetBody(
                       Text(
                         devMode
                             ? 'Режим разработчика: доступны ссылки https://, ключи и Xray JSON.'
-                            : 'Вставьте ссылку подписки из @Flozvpnbot — локации подгрузятся сами.',
+                            : 'Вставьте ссылку подписки (https://) — локации подгрузятся автоматически.',
                         style: const TextStyle(
                           fontSize: 13,
                           color: FlozColors.secondary,
@@ -255,7 +255,7 @@ Widget buildFlozImportSheetBody(
                           controller: nameCtrl,
                           decoration: const InputDecoration(
                             filled: false,
-                            hintText: 'Название (например, Мой FlozVPN)',
+                            hintText: 'Название (например, Моя подписка)',
                             border: InputBorder.none,
                             focusedBorder: InputBorder.none,
                           ),
@@ -271,8 +271,8 @@ Widget buildFlozImportSheetBody(
                         rimColor: const Color(0x34FFFFFF),
                         child: TextField(
                           controller: linkCtrl,
-                          maxLines: devMode ? 4 : 3,
-                          minLines: 2,
+                          maxLines: devMode ? 4 : 2,
+                          minLines: 1,
                           decoration: InputDecoration(
                             filled: false,
                             hintText: devMode
@@ -283,7 +283,7 @@ Widget buildFlozImportSheetBody(
                           ),
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 18),
                       PressScale(
                         scale: 0.97,
                         onTap: submit,
@@ -297,9 +297,9 @@ Widget buildFlozImportSheetBody(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
                                 colors: [
-                                  Color(0xFF52F9B7),
-                                  FlozColors.mint,
                                   Color(0xFF0284C7),
+                                  FlozColors.mint,
+                                  Color(0xFF7DD3FC),
                                 ],
                               ),
                               boxShadow: [
@@ -316,7 +316,7 @@ Widget buildFlozImportSheetBody(
                                 style: TextStyle(
                                   fontSize: 15.5,
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF051810),
+                                  color: Color(0xFF041320),
                                 ),
                               ),
                             ),
@@ -448,7 +448,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                   LiquidGlass(
                     borderRadius: 15,
                     shadow: false,
-                    tint: const Color(0x1E23312B),
+                    tint: const Color(0x1E152236),
                     tintBottom: const Color(0x12121A17),
                     rimColor: const Color(0x30FFFFFF),
                     child: TextField(
@@ -579,7 +579,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                       ),
                       const SizedBox(height: 5),
                       const Text(
-                        'Вставьте ссылку подписки из @Flozvpnbot или ключ доступа',
+                        'Вставьте ссылку подписки (https://) от вашего провайдера',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 13,
@@ -612,7 +612,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                 child: LiquidGlass(
                   borderRadius: 22,
                   shadow: false,
-                  tint: Color(0x1E23312B),
+                  tint: Color(0x1E152236),
                   tintBottom: Color(0x12121A17),
                   rimColor: Color(0x36FFFFFF),
                   padding: EdgeInsets.all(20),
@@ -994,7 +994,7 @@ class _SubscriptionCardState extends State<_SubscriptionCard>
                         gradient: LinearGradient(
                           colors: [
                             Color(0x0038BDF8),
-                            Color(0x28B5FFE2),
+                            Color(0x28BAE6FD),
                             Color(0x0038BDF8),
                           ],
                         ),

@@ -34,7 +34,7 @@ class IosGroup extends StatelessWidget {
           ),
         LiquidGlass(
           borderRadius: 22,
-          tint: const Color(0x1E23312B),
+          tint: const Color(0x1E152236),
           tintBottom: const Color(0x12121A17),
           rimColor: const Color(0x36FFFFFF),
           shadow: false,

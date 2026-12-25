@@ -27,7 +27,7 @@ Future<String?> smartGetStringImpl(
     }
     try {
       final req = await client.getUrl(uri).timeout(timeout);
-      req.headers.set(HttpHeaders.userAgentHeader, 'FlozVPN/0.23');
+      req.headers.set(HttpHeaders.userAgentHeader, 'Nori/1.0');
       headers.forEach((k, v) => req.headers.set(k, v));
       final res = await req.close().timeout(timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) {

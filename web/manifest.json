@@ -1,6 +1,6 @@
 {
-    "name": "flozvpn_app",
-    "short_name": "flozvpn_app",
+    "name": "Nori",
+    "short_name": "Nori",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

@@ -315,7 +315,7 @@ class HomeScreen extends StatelessWidget {
                 borderRadius: 16,
                 blur: 20,
                 tint: const Color(0x1D23322B),
-                tintBottom: const Color(0x10111916),
+                tintBottom: const Color(0x120A1220),
                 rimColor: const Color(0x36FFFFFF),
                 padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                 child: Row(
@@ -355,7 +355,7 @@ class HomeScreen extends StatelessWidget {
                 emeraldGlow: isOn,
                 tint: isOn
                     ? const Color(0x24152840)
-                    : const Color(0x1E23312B),
+                    : const Color(0x1E152236),
                 tintBottom: const Color(0x12101815),
                 rimColor: isOn
                     ? FlozColors.mintSoft.withValues(alpha: 0.44)
@@ -371,7 +371,7 @@ class HomeScreen extends StatelessWidget {
                           ),
                           SizedBox(width: 12),
                           Expanded(
-                            child: Text('Добавьте свою подписку FlozVPN'),
+                            child: Text('Добавьте свою подписку'),
                           ),
                           Icon(Icons.chevron_right_rounded,
                               color: FlozColors.tertiary),

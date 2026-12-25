@@ -29,7 +29,7 @@ import java.net.URL
 class AnnouncementJobService : JobService() {
     companion object {
         private const val JOB_ID = 7081
-        private const val CHANNEL_ID = "flozvpn_announcements"
+        private const val CHANNEL_ID = "nori_announcements"
         private const val PREF = "floz_push_prefs"
         private const val KEY_ENABLED = "push_enabled"
         private const val KEY_SEEN = "seen_ids"
@@ -134,7 +134,7 @@ class AnnouncementJobService : JobService() {
                     conn.connectTimeout = 7000
                     conn.readTimeout = 7000
                     conn.requestMethod = "GET"
-                    conn.setRequestProperty("User-Agent", "FlozVPN-Push/1.0")
+                    conn.setRequestProperty("User-Agent", "Nori-Push/1.0")
                     conn.setRequestProperty("Cache-Control", "no-cache")
                     if (conn.responseCode in 200..299) {
                         BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { br ->
@@ -158,7 +158,7 @@ class AnnouncementJobService : JobService() {
                         "Новости и техработы",
                         NotificationManager.IMPORTANCE_HIGH,
                     ).apply {
-                        description = "Уведомления о технических работах и важных обновлениях FlozVPN"
+                        description = "Уведомления о технических работах и важных обновлениях Nori"
                         setShowBadge(true)
                         enableVibration(true)
                     }

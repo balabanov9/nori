@@ -15,7 +15,7 @@ import com.google.firebase.messaging.RemoteMessage
  */
 class FlozFirebaseMessagingService : FirebaseMessagingService() {
     companion object {
-        const val TOPIC_ALL = "flozvpn_all"
+        const val TOPIC_ALL = "nori_all"
         private const val PREF = "floz_push_prefs"
         private const val KEY_SUB_OK = "fcm_sub_ok"
 

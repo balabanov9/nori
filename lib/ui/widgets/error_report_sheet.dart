@@ -576,9 +576,9 @@ class _FlozErrorReportCardState extends State<FlozErrorReportCard> {
                                           begin: Alignment.topLeft,
                                           end: Alignment.bottomRight,
                                           colors: [
-                                            Color(0xFF52F9B7),
-                                            FlozColors.mint,
                                             Color(0xFF0284C7),
+                                            FlozColors.mint,
+                                            Color(0xFF7DD3FC),
                                           ],
                                         ),
                                         boxShadow: [
@@ -595,7 +595,7 @@ class _FlozErrorReportCardState extends State<FlozErrorReportCard> {
                                           Icon(
                                             Icons.send_rounded,
                                             size: 17,
-                                            color: Color(0xFF051810),
+                                            color: Color(0xFF041320),
                                           ),
                                           SizedBox(width: 8),
                                           Text(
@@ -603,7 +603,7 @@ class _FlozErrorReportCardState extends State<FlozErrorReportCard> {
                                             style: TextStyle(
                                               fontSize: 15,
                                               fontWeight: FontWeight.w700,
-                                              color: Color(0xFF051810),
+                                              color: Color(0xFF041320),
                                             ),
                                           ),
                                         ],

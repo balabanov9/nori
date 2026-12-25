@@ -89,7 +89,7 @@ class _ConnectOrbState extends State<ConnectOrb> with TickerProviderStateMixin {
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  Color(0xFF52F9B7),
+                  Color(0xFF7DD3FC),
                   FlozColors.mint,
                   Color(0xFF0284C7),
                 ],
@@ -164,7 +164,7 @@ class _ConnectOrbState extends State<ConnectOrb> with TickerProviderStateMixin {
               key: ValueKey(widget.status),
               size: 46,
               color: isOn
-                  ? const Color(0xFF051810)
+                  ? const Color(0xFF041320)
                   : isBusy
                       ? FlozColors.mintSoft
                       : FlozColors.ink,

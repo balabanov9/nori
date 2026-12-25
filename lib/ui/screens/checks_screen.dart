@@ -136,8 +136,8 @@ class ChecksScreen extends StatelessWidget {
                   borderRadius: 99,
                   blur: 14,
                   shadow: false,
-                  tint: const Color(0x1E23312B),
-                  tintBottom: const Color(0x10111916),
+                  tint: const Color(0x1E152236),
+                  tintBottom: const Color(0x120A1220),
                   rimColor: const Color(0x2FFFFFFF),
                   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                   child: Text(

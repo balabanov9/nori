@@ -36,7 +36,7 @@ class FlozController extends ChangeNotifier {
   String? activeServerId;
   RoutingMode routingMode = RoutingMode.rule;
   FlozSettings settings = FlozSettings();
-  String deviceHwid = 'FLOZ-DEMO-2026-0001';
+  String deviceHwid = 'NORI-DEMO-2026-0001';
 
   TunnelStatus status = TunnelStatus.disconnected;
   Duration sessionDuration = Duration.zero;
@@ -323,7 +323,7 @@ class FlozController extends ChangeNotifier {
       SubscriptionInfo(
         id: 'sub_demo',
         name: 'Nori Demo',
-        url: 'https://flozvpn.org/sub/demo',
+        url: 'https://nori.example/sub/demo',
         updatedAt: DateTime.now(),
         count: servers.length,
         usedBytes: 642 * gb,
@@ -882,11 +882,11 @@ class FlozController extends ChangeNotifier {
     if (text.isEmpty) {
       return allowCustomKeys
           ? 'Вставьте ссылку https://, ключ vless:// или Xray JSON'
-          : 'Вставьте ссылку подписки из @Flozvpnbot (начинается с https://)';
+          : 'Вставьте ссылку подписки (начинается с https://)';
     }
     if (!allowCustomKeys &&
         !(text.startsWith('https://') || text.startsWith('http://'))) {
-      return 'Вставьте ссылку подписки из @Flozvpnbot (начинается с https://)';
+      return 'Вставьте ссылку подписки (начинается с https://)';
     }
     isImporting = true;
     notifyListeners();
@@ -969,7 +969,7 @@ class FlozController extends ChangeNotifier {
 
   Future<String> refreshSubscription(SubscriptionInfo sub) async {
     if (sub.isDemo) {
-      return 'Это демо-подписка — добавьте свою ссылку из @Flozvpnbot';
+      return 'Это демо-подписка — добавьте свою ссылку подписки';
     }
     return importInput(sub.url, customName: sub.name);
   }

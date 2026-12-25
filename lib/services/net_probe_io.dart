@@ -52,7 +52,7 @@ Future<ServiceCheckResult> checkServiceImpl(
     req.followRedirects = false;
     req.headers.set(
       HttpHeaders.userAgentHeader,
-      'Mozilla/5.0 (compatible; FlozVPN-Check/1.0)',
+      'Mozilla/5.0 (compatible; Nori-Check/1.0)',
     );
     final res = await req.close().timeout(timeout);
     await res.drain<void>().timeout(timeout);

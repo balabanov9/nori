@@ -107,7 +107,7 @@ void main() {
       'versionCode': 14,
       'size': '24.8 МБ',
       'title': 'Доступно обновление',
-      'download_url': 'https://updates.edgegrid.online/dl/flozvpn-v1.0.0.apk',
+      'download_url': 'https://updates.edgegrid.online/dl/nori-v1.0.0.apk',
       'sha256': 'abcd',
       'notes': [
         {'icon': 'speed', 'title': 'Быстрее', 'description': 'Тест'},
@@ -238,7 +238,7 @@ void main() {
     );
     tc.subscriptions.add(SubscriptionInfo(
       id: 'sub_ren',
-      name: 'Мой FlozVPN',
+      name: 'Моя подписка',
       url: 'https://sub.example.com/key',
       updatedAt: DateTime.now(),
       count: 1,
@@ -271,7 +271,7 @@ void main() {
 
   test('sanitizes VPN secrets, keeps dev mode hidden by default, builds safe JSON', () {
     const raw =
-        'Failed loading https://flozvpn.org/sub/my-secret-token?auth=123 with '
+        'Failed loading https://nori.example/sub/my-secret-token?auth=123 with '
         'vless://11111111-1111-1111-1111-111111111111@fi.example.com:443?pbk=SECRET_PBK '
         'id=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     final clean = ErrorSanitizer.scrub(raw);
@@ -319,7 +319,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('renders all 12 public-clean FlozVPN v0.10 golden screenshots', (tester) async {
+  testWidgets('renders all 12 public-clean Nori golden screenshots', (tester) async {
     final c1 = FlozController();
     await pumpPhone(tester, c1, tab: 0);
     await expectLater(

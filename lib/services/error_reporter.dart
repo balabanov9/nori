@@ -200,7 +200,7 @@ class ErrorReportDraft {
             'Тестовое событие: порт 10808 временно занят другим процессом. '
             'Ключ vless://demo-secret-key@example.com:443?pbk=hidden автоматически скрыт.',
         stackTrace:
-            '#0 FlozVpnService.startXray (FlozVpnService.kt:142)\n'
+            '#0 NoriVpnCore.startXray (TunnelService.kt:142)\n'
             '#1 NativeStatusBridge.startVpn (native_status_bridge.dart:41)\n'
             '#2 FlozController.toggleConnect (floz_controller.dart:368)',
         deviceInfo: deviceInfo ??
@@ -367,7 +367,7 @@ class ErrorReportService extends ChangeNotifier {
             uri,
             headers: const {
               'Content-Type': 'application/json; charset=utf-8',
-              'X-Floz-Client': 'flozvpn/${FlozAppInfo.version}',
+              'X-Nori-Client': 'nori/${FlozAppInfo.version}',
             },
             body: payloadJson,
           )
@@ -441,7 +441,7 @@ class ErrorReportService extends ChangeNotifier {
                 uri,
                 headers: const {
                   'Content-Type': 'application/json; charset=utf-8',
-                  'X-Floz-Client': 'flozvpn/${FlozAppInfo.version}',
+                  'X-Nori-Client': 'nori/${FlozAppInfo.version}',
                 },
                 body: item,
               )

@@ -172,7 +172,7 @@ class UpdateService {
     if (kIsWeb || manifest.downloadUrl.isEmpty) return Future.value(null);
     return downloader.downloadApkFile(
       url: manifest.downloadUrl,
-      fileName: 'flozvpn-v${manifest.version}.apk',
+      fileName: 'nori-v${manifest.version}.apk',
       onProgress: onProgress,
     );
   }

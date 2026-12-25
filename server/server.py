@@ -134,7 +134,7 @@ def send_fcm_topic(title: str, body: str, ann_id: str) -> dict:
                 "priority": "HIGH",
                 "ttl": "86400s",
                 "notification": {
-                    "channel_id": "flozvpn_announcements",
+                    "channel_id": "nori_announcements",
                     "default_sound": True,
                     "visibility": "PUBLIC",
                     "tag": ann_id,

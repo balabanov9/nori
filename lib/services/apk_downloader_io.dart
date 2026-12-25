@@ -40,7 +40,7 @@ Future<String?> downloadApkFile({
     IOSink? sink;
     try {
       final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 15));
-      req.headers.set(HttpHeaders.userAgentHeader, 'FlozVPN/0.23');
+      req.headers.set(HttpHeaders.userAgentHeader, 'Nori/1.0');
       final res = await req.close().timeout(const Duration(seconds: 20));
       if (res.statusCode < 200 || res.statusCode >= 300) {
         continue;

@@ -25,6 +25,8 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.util.TypedValue
@@ -33,6 +35,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Chronometer
 import android.widget.TextView
 import java.io.BufferedReader
 import java.io.File
@@ -50,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class FlozVpnService : VpnService() {
     companion object {
-        const val CHANNEL_ID = "flozvpn_live_status_v2"
+        const val CHANNEL_ID = "nori_live_status_v1"
         const val NOTIF_ID = 7042
         const val ACTION_START = "org.flozvpn.flozvpn_app.VPN_START"
         const val ACTION_STOP = "org.flozvpn.flozvpn_app.VPN_STOP"
@@ -182,6 +185,49 @@ class FlozVpnService : VpnService() {
     private var windowManager: WindowManager? = null
     private var islandView: View? = null
     private var islandCountryText: TextView? = null
+    private var islandTimerView: Chronometer? = null
+    private var lastSubtitle: String = ""
+    private var timerRunning: Boolean = false
+    private val islandTimerRunnable = object : Runnable {
+        override fun run() {
+            if (!timerRunning || !running) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isInteractive != false && islandEnabled && foregroundShown) {
+                try {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(
+                        NOTIF_ID,
+                        buildNotification(currentCountry, lastSubtitle.ifBlank { currentNode }, currentStartedAt),
+                    )
+                } catch (_: Exception) {}
+            }
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    private fun startIslandTimer() {
+        if (timerRunning) return
+        timerRunning = true
+        mainHandler.removeCallbacks(islandTimerRunnable)
+        mainHandler.postDelayed(islandTimerRunnable, 1000L)
+    }
+
+    private fun stopIslandTimer() {
+        timerRunning = false
+        mainHandler.removeCallbacks(islandTimerRunnable)
+    }
+
+    private fun formatElapsed(startedAtMs: Long): String {
+        val totalSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val sec = totalSec % 60L
+        return if (h > 0) {
+            String.format("%d:%02d:%02d", h, m, sec)
+        } else {
+            String.format("%02d:%02d", m, sec)
+        }
+    }
     private var currentCountry: String = "ON"
     private var currentNode: String = "Nori"
     private var currentNodeId: String = ""
@@ -617,6 +663,7 @@ class FlozVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        stopIslandTimer()
         unregisterNetworkWatcher()
         running = false
         currentState = "disconnected"
@@ -632,6 +679,7 @@ class FlozVpnService : VpnService() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             // Remove legacy low-importance channel if present
             try { nm.deleteNotificationChannel("flozvpn_live_status") } catch (_: Exception) {}
+            try { nm.deleteNotificationChannel("flozvpn_live_status_v2") } catch (_: Exception) {}
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 // Silent IMPORTANCE_DEFAULT satisfies both stock Android 16 Live Updates & OriginOS 6 Origin Island
                 val ch = NotificationChannel(
@@ -656,7 +704,12 @@ class FlozVpnService : VpnService() {
         startedAtMs: Long,
         subtitle: String,
     ) {
-        val notif = buildNotification(country, subtitle.ifBlank { nodeName }, startedAtMs)
+        lastSubtitle = subtitle.ifBlank { nodeName }
+        currentStartedAt = startedAtMs
+        val notif = buildNotification(country, lastSubtitle, startedAtMs)
+        if (!lastSubtitle.startsWith("Подключаемся")) {
+            startIslandTimer()
+        }
         if (!foregroundShown) {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(
@@ -675,6 +728,7 @@ class FlozVpnService : VpnService() {
     }
 
     private fun stopForegroundCompat() {
+        stopIslandTimer()
         foregroundShown = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -784,7 +838,7 @@ class FlozVpnService : VpnService() {
         val isConnecting = subtitle.startsWith("Подключаемся")
         val cleanNode = stripLeadingFlags(subtitle).ifBlank { "Защита активна" }
         // Keep header title short so it never collides with the chronometer (03:49) on OriginOS / OneUI.
-        val titleText = if (shortTag.length == 2) "$flag Nori" else "Nori"
+        val titleText = if (shortTag.length == 2) "$flag $shortTag · Nori" else "Nori"
         val bodyText = if (isConnecting) "Устанавливаем защищённый туннель" else cleanNode
 
         builder
@@ -807,7 +861,7 @@ class FlozVpnService : VpnService() {
         // Android 16+ (API 36+) Official Live Updates — renders native status bar / island capsule
         // universally across OEMs with ZERO overlay permission!
         if (Build.VERSION.SDK_INT >= 36 && islandEnabled) {
-            val chipLabel = if (shortTag.length == 2) "$flag $shortTag" else shortTag
+            val chipLabel = if (isConnecting) "•••" else formatElapsed(startedAtMs)
             try {
                 builder.javaClass
                     .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
@@ -865,6 +919,7 @@ class FlozVpnService : VpnService() {
         }
         if (islandView != null) {
             islandCountryText?.text = country
+            islandTimerView?.base = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - currentStartedAt).coerceAtLeast(0L)
             return
         }
 
@@ -907,6 +962,7 @@ class FlozVpnService : VpnService() {
 
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_stat_floz)
+            setColorFilter(Color.parseColor("#7DD3FC"))
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(dp(15f), dp(15f))
         }
@@ -916,15 +972,33 @@ class FlozVpnService : VpnService() {
         val label = TextView(this).apply {
             text = country
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             includeFontPadding = false
         }
+        val sep = TextView(this).apply {
+            text = " · "
+            setTextColor(Color.parseColor("#6694A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            includeFontPadding = false
+        }
+        val timer = Chronometer(this).apply {
+            base = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - currentStartedAt).coerceAtLeast(0L)
+            setTextColor(Color.parseColor("#DCF2FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            includeFontPadding = false
+            start()
+        }
         islandCountryText = label
+        islandTimerView = timer
 
         pill.addView(icon)
         pill.addView(cameraSpacer)
         pill.addView(label)
+        pill.addView(sep)
+        pill.addView(timer)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY

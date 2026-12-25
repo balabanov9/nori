@@ -38,7 +38,7 @@ class StorageService {
     final rng = Random.secure();
     String hex(int n) =>
         List.generate(n, (_) => rng.nextInt(16).toRadixString(16)).join();
-    return 'FLOZ-${hex(4)}-${hex(4)}-${hex(4)}-${hex(4)}'.toUpperCase();
+    return 'NORI-${hex(4)}-${hex(4)}-${hex(4)}-${hex(4)}'.toUpperCase();
   }
 
   Future<StorageSnapshot> loadOrCreate() async {

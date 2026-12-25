@@ -59,7 +59,7 @@ class SubscriptionService {
     }
 
     final headers = <String, String>{
-      'User-Agent': 'FlozVPN/1.0 xray-core',
+      'User-Agent': 'Nori/1.0 xray-core',
       if (sendHwid && hwid.isNotEmpty) 'X-HWID': hwid,
     };
 
