@@ -625,7 +625,7 @@ void main() {
       pretty: false,
     )) as Map<String, dynamic>;
     expect(vJson['log']['loglevel'], 'error');
-    expect(vJson['policy']['levels']['0']['bufferSize'], 128);
+    expect(vJson['policy']['levels']['0']['bufferSize'], 256);
     expect(vJson['policy']['levels']['0']['handshake'], 4);
     expect(vJson['policy']['levels']['0'].containsKey('statsUserUplink'), isFalse);
     final vRules = (vJson['routing']['rules'] as List).cast<Map<String, dynamic>>();

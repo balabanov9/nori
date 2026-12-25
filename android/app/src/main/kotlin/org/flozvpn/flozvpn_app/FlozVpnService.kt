@@ -467,7 +467,7 @@ class FlozVpnService : VpnService() {
                 .redirectErrorStream(true)
             pb.environment()["XRAY_LOCATION_ASSET"] = xrayDir.absolutePath
             // Go runtime mobile tuning: prevents burst RAM spikes & GC pauses on 4K/Speedtest
-            pb.environment()["GOMEMLIMIT"] = "64MiB"
+            pb.environment()["GOMEMLIMIT"] = "96MiB"
             pb.environment()["GOGC"] = "100"
             val proc = pb.start()
             xrayProcess = proc
@@ -554,9 +554,9 @@ class FlozVpnService : VpnService() {
                       cache-size: 10000
                     misc:
                       task-stack-size: 86016
-                      tcp-buffer-size: 131072
+                      tcp-buffer-size: 262144
                       udp-recv-buffer-size: 1048576
-                      udp-copy-buffer-nums: 10
+                      udp-copy-buffer-nums: 20
                       max-session-count: 2048
                       connect-timeout: 5000
                       tcp-read-write-timeout: 300000

@@ -151,7 +151,7 @@ class XrayConfigBuilder {
             'connIdle': 300,
             'uplinkOnly': 1,
             'downlinkOnly': 1,
-            'bufferSize': 128,
+            'bufferSize': 256,
           },
         },
         'system': {
