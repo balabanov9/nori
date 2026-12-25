@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models/floz_models.dart';
+import 'error_reporter.dart';
 import 'link_parser.dart';
+import 'native_status_bridge.dart';
 
 class SubscriptionResult {
   SubscriptionResult({
@@ -58,9 +60,25 @@ class SubscriptionService {
       throw const FormatException('Некорректная ссылка подписки');
     }
 
+    final dev = sendHwid
+        ? await NativeStatusBridge.getSubscriptionDeviceInfo()
+        : const <String, String>{};
+    final deviceOs = dev['deviceOs'] ?? '';
+    final osVer = dev['osVersion'] ?? '';
+    final deviceModel = dev['deviceModel'] ?? '';
+    final androidId = dev['androidId'] ?? '';
+    final effectiveHwid = androidId.isNotEmpty ? androidId : hwid;
+
+    final userAgent = (sendHwid && deviceOs.isNotEmpty && deviceModel.isNotEmpty)
+        ? 'Nori/${FlozAppInfo.version} ($deviceOs $osVer; $deviceModel)'
+        : 'Nori/${FlozAppInfo.version}';
+
     final headers = <String, String>{
-      'User-Agent': 'Nori/1.0 xray-core',
-      if (sendHwid && hwid.isNotEmpty) 'X-HWID': hwid,
+      'User-Agent': userAgent,
+      if (sendHwid && effectiveHwid.isNotEmpty) 'x-hwid': effectiveHwid,
+      if (sendHwid && deviceOs.isNotEmpty) 'x-device-os': deviceOs,
+      if (sendHwid && osVer.isNotEmpty) 'x-ver-os': osVer,
+      if (sendHwid && deviceModel.isNotEmpty) 'x-device-model': deviceModel,
     };
 
     final res = await http

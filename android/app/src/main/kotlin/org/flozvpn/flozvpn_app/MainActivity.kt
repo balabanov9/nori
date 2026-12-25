@@ -447,7 +447,7 @@ class MainActivity : FlutterActivity() {
                     }.start()
                 }
 
-                "getDeviceInfo" -> {
+                "getSubscriptionDeviceInfo" -> {
                     val abis = Build.SUPPORTED_ABIS.joinToString(", ")
                     val perf = readDisplayPerf()
                     result.success(

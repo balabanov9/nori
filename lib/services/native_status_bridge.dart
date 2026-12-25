@@ -229,6 +229,18 @@ class NativeStatusBridge {
     } catch (_) {}
   }
 
+  /// Returns device OS, OS version, model, and ANDROID_ID for subscription headers.
+  static Future<Map<String, String>> getSubscriptionDeviceInfo() async {
+    if (!isSupported) return const {};
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getSubscriptionDeviceInfo');
+      if (raw == null) return const {};
+      return raw.map((k, v) => MapEntry(k.toString(), (v ?? '').toString()));
+    } catch (_) {
+      return const {};
+    }
+  }
+
   /// Lists launchable apps on Android (no QUERY_ALL_PACKAGES required).
   static Future<List<Map<String, String>>> getInstalledApps() async {
     if (!isSupported) return const [];
