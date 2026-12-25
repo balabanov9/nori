@@ -374,20 +374,70 @@ class FlozVpnService : VpnService() {
         return START_STICKY
     }
 
+    private fun applyUnderlyingNetwork(network: Network?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) return
+        try {
+            if (network != null) {
+                setUnderlyingNetworks(arrayOf(network))
+            } else {
+                setUnderlyingNetworks(null)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun findBestPhysicalNetwork(): Network? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val active = cm.activeNetwork
+            val activeCaps = if (active != null) cm.getNetworkCapabilities(active) else null
+            if (active != null &&
+                activeCaps != null &&
+                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ) {
+                active
+            } else {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.firstOrNull { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    caps != null &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Tracks true default-network transitions (Wi-Fi <-> LTE/5G, tower handoffs):
+     * - Immediately calls `setUnderlyingNetworks` so Android routes upstream sockets
+     *   over the fresh radio interface with accurate metered status.
+     * - Rebinds Xray after a fast 450 ms debounce only when the actual physical default
+     *   network changes (prevents stale sockets without false triggers on dual-radio standby).
+     */
     private fun registerNetworkWatcher() {
         if (netCallback != null) return
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
+            lastUnderlyingNet = findBestPhysicalNetwork()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    val caps = try {
+                        cm.getNetworkCapabilities(network)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                        return
+                    }
                     val prev = lastUnderlyingNet
                     lastUnderlyingNet = network
+                    applyUnderlyingNetwork(network)
                     if (prev != null && prev != network && running && !stopping.get() && lastConfigJson.isNotBlank()) {
-                        // Wi-Fi <-> Mobile handoff: debounce 900ms and cleanly rebind sockets (fixes Happ hang!)
                         networkSwitchReboot?.let { mainHandler.removeCallbacks(it) }
                         val task = Runnable {
                             if (running && !stopping.get() && lastConfigJson.isNotBlank()) {
@@ -405,11 +455,27 @@ class FlozVpnService : VpnService() {
                             }
                         }
                         networkSwitchReboot = task
-                        mainHandler.postDelayed(task, 900L)
+                        mainHandler.postDelayed(task, 450L)
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (lastUnderlyingNet == network) {
+                        val fallback = findBestPhysicalNetwork()
+                        lastUnderlyingNet = fallback
+                        applyUnderlyingNetwork(fallback)
                     }
                 }
             }
-            cm.registerNetworkCallback(req, cb)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                cm.registerNetworkCallback(req, cb)
+            }
             netCallback = cb
         } catch (_: Throwable) {
         }
@@ -514,9 +580,10 @@ class FlozVpnService : VpnService() {
 
             if (tunMode) {
                 // hev-socks5-tunnel official Android tuning:
-                // - mtu 8500 minimizes packet overhead inside virtual TUN
+                // - mtu 8500 minimizes packet overhead inside virtual TUN (real outer packets
+                //   are segmented cleanly by the kernel TCP stack per active Wi-Fi/LTE interface).
                 // - mapdns (198.18.0.2:53 -> 240.0.0.0/4) passes real domain names to Xray SOCKS5
-                //   so DNS works reliably even when remote servers block UDP/53!
+                //   so DNS works reliably even when mobile carriers hijack UDP/53!
                 val tunMtu = if (mtu < 8500) 8500 else mtu
                 val builder = Builder()
                     .setSession("Nori")
@@ -524,6 +591,13 @@ class FlozVpnService : VpnService() {
                     .addAddress("198.18.0.1", 30)
                     .addRoute("0.0.0.0", 0)
                     .addDnsServer("198.18.0.2")
+                val physicalNet = lastUnderlyingNet ?: findBestPhysicalNetwork()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && physicalNet != null) {
+                    try {
+                        builder.setUnderlyingNetworks(arrayOf(physicalNet))
+                    } catch (_: Throwable) {
+                    }
+                }
                 try {
                     builder.addDisallowedApplication(packageName)
                 } catch (_: Exception) {
@@ -541,6 +615,9 @@ class FlozVpnService : VpnService() {
                     return
                 }
                 tunInterface = tun
+                if (physicalNet != null) {
+                    applyUnderlyingNetwork(physicalNet)
+                }
 
                 val tproxyFile = File(xrayDir, "tproxy.yml")
                 tproxyFile.writeText(

@@ -31,27 +31,54 @@ class XrayConfigBuilder {
     return jsonEncode(config);
   }
 
+  static bool _isDomainHost(String host) =>
+      host.isNotEmpty &&
+      !RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host) &&
+      !host.contains(':');
+
   static String buildJson({
     required ServerNode? active,
     required List<ServerNode> servers,
     required RoutingMode mode,
     required FlozSettings settings,
+    List<ServerNode> failoverNodes = const [],
     bool pretty = true,
   }) {
-    final proxyOutbound = active == null
-        ? {
-            'tag': 'proxy',
-            'protocol': 'freedom',
-            'settings': {},
-          }
-        : _buildOutbound(active, settings);
+    // Deduplicate optional failover pool while guaranteeing `active` is always first (proxy_0).
+    final poolNodes = <ServerNode>[];
+    if (active != null && failoverNodes.length >= 2 && mode != RoutingMode.direct) {
+      final seen = <String>{active.id};
+      poolNodes.add(active);
+      for (final n in failoverNodes) {
+        if (seen.add(n.id)) poolNodes.add(n);
+        if (poolNodes.length >= 3) break;
+      }
+    }
+    final useBalancer = poolNodes.length >= 2;
+
+    final proxyOutbounds = <Map<String, dynamic>>[];
+    if (useBalancer) {
+      for (var i = 0; i < poolNodes.length; i++) {
+        final ob = _buildOutbound(poolNodes[i], settings);
+        ob['tag'] = 'proxy_$i';
+        proxyOutbounds.add(ob);
+      }
+    } else {
+      proxyOutbounds.add(
+        active == null
+            ? {
+                'tag': 'proxy',
+                'protocol': 'freedom',
+                'settings': {},
+              }
+            : _buildOutbound(active, settings),
+      );
+    }
 
     final rules = <Map<String, dynamic>>[];
-
-    final isDomainHost = active != null &&
-        active.host.isNotEmpty &&
-        !RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(active.host) &&
-        !active.host.contains(':');
+    final hasAnyHysteria = useBalancer
+        ? poolNodes.any((n) => n.protocol == ProxyProtocol.hysteria2)
+        : active?.protocol == ProxyProtocol.hysteria2;
 
     if (mode == RoutingMode.direct) {
       rules.add({
@@ -114,9 +141,7 @@ class XrayConfigBuilder {
       }
       // Drop UDP/443 (QUIC) on TCP-based nodes so browsers/YouTube immediately use HTTP/2 over
       // Vision/TCP in 1 RTT instead of stalling on UDP-over-TCP. Leave open on native Hysteria2!
-      if (settings.blockQuic &&
-          active != null &&
-          active.protocol != ProxyProtocol.hysteria2) {
+      if (settings.blockQuic && active != null && !hasAnyHysteria) {
         rules.add({
           'type': 'field',
           'network': 'udp',
@@ -124,28 +149,45 @@ class XrayConfigBuilder {
           'outboundTag': 'block',
         });
       }
-      rules.add({
-        'type': 'field',
-        'network': 'tcp,udp',
-        'outboundTag': 'proxy',
-      });
+      rules.add(
+        useBalancer
+            ? {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'auto_pool',
+              }
+            : {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'outboundTag': 'proxy',
+              },
+      );
     }
 
     // Deadlock-free DNS:
-    // - Proxy server's own domain always resolves via system DNS ("localhost")
-    //   so DoH blocking or chicken-and-egg routing can never stall tunnel startup.
+    // - Every proxy server's own domain (including failover backups) always resolves via
+    //   system DNS ("localhost") so DoH blocking can never stall tunnel startup or failover.
     // - RU direct domains resolve via Yandex DNS (77.88.8.8) when bypassRu is on.
     // - Remote proxy domains use DoH with fallback enabled (no skipFallback trap!).
+    final proxyDomainEntries = <String>{};
+    if (useBalancer) {
+      for (final n in poolNodes) {
+        if (_isDomainHost(n.host)) proxyDomainEntries.add('full:${n.host}');
+      }
+    } else if (active != null && _isDomainHost(active.host)) {
+      proxyDomainEntries.add('full:${active.host}');
+    }
+
     final directDnsDomains = <String>[
       if (mode == RoutingMode.rule && settings.bypassRu) 'geosite:category-ru',
       if (mode == RoutingMode.rule)
         ...settings.bypassDomains.map((d) => 'domain:${d.trim().toLowerCase()}'),
     ];
     final dnsServers = <dynamic>[
-      if (isDomainHost)
+      if (proxyDomainEntries.isNotEmpty)
         {
           'address': 'localhost',
-          'domains': ['full:${active.host}'],
+          'domains': proxyDomainEntries.toList(),
         },
       if (directDnsDomains.isNotEmpty)
         {
@@ -161,6 +203,24 @@ class XrayConfigBuilder {
       'localhost',
     ];
 
+    final fragmentOutbounds = _buildFragmentOutbounds(proxyOutbounds, settings);
+
+    final routing = <String, dynamic>{
+      // "AsIs" avoids blocking DNS lookups on mobile networks when routing foreign domains
+      // (literal RU IPs still match geoip:ru, and RU/custom domains match geosite/domain rules).
+      'domainStrategy': 'AsIs',
+      if (useBalancer)
+        'balancers': [
+          {
+            'tag': 'auto_pool',
+            'selector': ['proxy_'],
+            'fallbackTag': 'proxy_0',
+            'strategy': {'type': 'leastLoad'},
+          },
+        ],
+      'rules': rules,
+    };
+
     final config = <String, dynamic>{
       'log': {
         'loglevel': 'error',
@@ -170,6 +230,17 @@ class XrayConfigBuilder {
         'tag': 'api',
         'services': ['HandlerService', 'StatsService'],
       },
+      if (useBalancer)
+        'burstObservatory': {
+          'subjectSelector': ['proxy_'],
+          'pingConfig': {
+            'destination': 'http://www.gstatic.com/generate_204',
+            'connectivity': 'http://www.gstatic.com/generate_204',
+            'interval': '45s',
+            'timeout': '4s',
+            'sampling': 2,
+          },
+        },
       'policy': {
         'levels': {
           '0': {
@@ -225,8 +296,8 @@ class XrayConfigBuilder {
         },
       ],
       'outbounds': [
-        proxyOutbound,
-        ..._buildFragmentOutbounds(proxyOutbound, settings),
+        ...proxyOutbounds,
+        ...fragmentOutbounds,
         {
           'tag': 'direct',
           'protocol': 'freedom',
@@ -236,7 +307,14 @@ class XrayConfigBuilder {
               'domainStrategy': 'UseIPv4',
               'tcpFastOpen': settings.tcpFastOpen,
               'tcpNoDelay': true,
+              'tcpKeepAliveIdle': 30,
               'tcpKeepAliveInterval': 15,
+              'happyEyeballs': {
+                'tryDelayMs': 250,
+                'prioritizeIpv6': false,
+                'interleave': 1,
+                'maxConcurrentTry': 4,
+              },
             },
           },
         },
@@ -248,12 +326,7 @@ class XrayConfigBuilder {
           },
         },
       ],
-      'routing': {
-        // "AsIs" avoids blocking DNS lookups on mobile networks when routing foreign domains
-        // (literal RU IPs still match geoip:ru, and RU/custom domains match geosite/domain rules).
-        'domainStrategy': 'AsIs',
-        'rules': rules,
-      },
+      'routing': routing,
     };
 
     return pretty
@@ -264,28 +337,33 @@ class XrayConfigBuilder {
   /// Adds a freedom TLS-ClientHello fragment outbound for TCP-based proxy nodes
   /// when anti-DPI fragmentation is enabled ('soft' | 'strong'). Skips UDP/Hysteria2.
   static List<Map<String, dynamic>> _buildFragmentOutbounds(
-    Map<String, dynamic> proxyOutbound,
+    List<Map<String, dynamic>> proxyOutbounds,
     FlozSettings settings,
   ) {
     final mode = settings.fragmentMode.trim().toLowerCase();
     if (mode != 'soft' && mode != 'strong') return const [];
-    final proto = (proxyOutbound['protocol'] ?? '').toString().toLowerCase();
-    if (proto == 'hysteria' || proto == 'hysteria2' || proto == 'wireguard') {
-      return const [];
-    }
-    final stream = proxyOutbound['streamSettings'];
-    if (stream is! Map<String, dynamic>) return const [];
-    final net = (stream['network'] ?? 'tcp').toString().toLowerCase();
-    if (net == 'hysteria' || net == 'quic' || net == 'kcp') return const [];
-    final sec = (stream['security'] ?? 'none').toString().toLowerCase();
-    if (sec != 'tls' && sec != 'reality') return const [];
+    var attachedAny = false;
+    for (final proxyOutbound in proxyOutbounds) {
+      final proto = (proxyOutbound['protocol'] ?? '').toString().toLowerCase();
+      if (proto == 'hysteria' || proto == 'hysteria2' || proto == 'wireguard') {
+        continue;
+      }
+      final stream = proxyOutbound['streamSettings'];
+      if (stream is! Map<String, dynamic>) continue;
+      final net = (stream['network'] ?? 'tcp').toString().toLowerCase();
+      if (net == 'hysteria' || net == 'quic' || net == 'kcp') continue;
+      final sec = (stream['security'] ?? 'none').toString().toLowerCase();
+      if (sec != 'tls' && sec != 'reality') continue;
 
-    final sockopt = (stream['sockopt'] is Map<String, dynamic>)
-        ? (stream['sockopt'] as Map<String, dynamic>)
-        : <String, dynamic>{};
-    if ((sockopt['dialerProxy'] ?? '').toString().isNotEmpty) return const [];
-    sockopt['dialerProxy'] = 'fragment';
-    stream['sockopt'] = sockopt;
+      final sockopt = (stream['sockopt'] is Map<String, dynamic>)
+          ? (stream['sockopt'] as Map<String, dynamic>)
+          : <String, dynamic>{};
+      if ((sockopt['dialerProxy'] ?? '').toString().isNotEmpty) continue;
+      sockopt['dialerProxy'] = 'fragment';
+      stream['sockopt'] = sockopt;
+      attachedAny = true;
+    }
+    if (!attachedAny) return const [];
 
     final isStrong = mode == 'strong';
     return [
@@ -303,6 +381,7 @@ class XrayConfigBuilder {
         'streamSettings': {
           'sockopt': {
             'tcpNoDelay': true,
+            'tcpKeepAliveIdle': 30,
             'tcpKeepAliveInterval': 15,
           },
         },
@@ -370,10 +449,16 @@ class XrayConfigBuilder {
         if (tls is Map<String, dynamic>) {
           tls.remove('allowInsecure');
         }
-        // Keep proxy outbound safe on mobile DPI/NAT middleboxes that drop TFO SYN-data.
-        final sockopt = stream['sockopt'];
-        if (sockopt is Map<String, dynamic>) {
+        // Mobile LTE/5G keep-alive & low-latency tuning (prevents silent carrier NAT drops).
+        final net = (stream['network'] ?? 'tcp').toString().toLowerCase();
+        if (net != 'hysteria' && net != 'quic') {
+          final sockopt = (stream['sockopt'] is Map<String, dynamic>)
+              ? (stream['sockopt'] as Map<String, dynamic>)
+              : <String, dynamic>{};
           sockopt.putIfAbsent('tcpNoDelay', () => true);
+          sockopt.putIfAbsent('tcpKeepAliveIdle', () => 30);
+          sockopt.putIfAbsent('tcpKeepAliveInterval', () => 15);
+          stream['sockopt'] = sockopt;
         }
         // Migrate legacy hysteriaSettings obfs (salamander) into Xray v26 finalmask.udp.
         final hy = stream['hysteriaSettings'];
@@ -435,6 +520,7 @@ class XrayConfigBuilder {
       'security': sec == 'aead' ? 'none' : sec,
       'sockopt': {
         'tcpNoDelay': true,
+        'tcpKeepAliveIdle': 30,
         'tcpKeepAliveInterval': 15,
       },
     };
@@ -549,6 +635,8 @@ class XrayConfigBuilder {
             'sockopt': {
               'tcpFastOpen': settings.tcpFastOpen,
               'tcpNoDelay': true,
+              'tcpKeepAliveIdle': 30,
+              'tcpKeepAliveInterval': 15,
             },
           },
         };

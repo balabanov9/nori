@@ -75,6 +75,7 @@ class HomeScreen extends StatelessWidget {
             : FlozColors.secondary;
 
     final modeIndex = RoutingMode.values.indexOf(ctrl.routingMode);
+    final showAutoTag = ctrl.settings.autoPickFastest && ctrl.visibleServers.length > 1;
 
     return SafeArea(
       bottom: false,
@@ -246,7 +247,7 @@ class HomeScreen extends StatelessWidget {
                           tween: Tween<double>(begin: 0, end: sub.usageRatio),
                           duration: const Duration(milliseconds: 520),
                           curve: Curves.easeOutCubic,
-                          builder: (_, v, __) => LinearProgressIndicator(
+                          builder: (_, v, _) => LinearProgressIndicator(
                             value: v,
                             minHeight: 4.5,
                             backgroundColor: const Color(0x1AFFFFFF),
@@ -348,7 +349,7 @@ class HomeScreen extends StatelessWidget {
               ),
               child: ValueListenableBuilder<Duration>(
                 valueListenable: ctrl.sessionDurationNotifier,
-                builder: (_, d, __) => Text(
+                builder: (_, d, _) => Text(
                   FlozController.formatDuration(
                     d == Duration.zero ? ctrl.sessionDuration : d,
                   ),
@@ -468,14 +469,42 @@ class HomeScreen extends StatelessWidget {
                           CountrySquircle(code: node.country, size: 42),
                           const SizedBox(width: 12),
                           Expanded(
-                            child: Text(
-                              node.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  node.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                if (showAutoTag) ...[
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 11.5,
+                                        color: FlozColors.mintSoft.withValues(alpha: 0.85),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Автовыбор · резерв',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                          color: FlozColors.mintSoft.withValues(alpha: 0.82),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                           const SizedBox(width: 10),

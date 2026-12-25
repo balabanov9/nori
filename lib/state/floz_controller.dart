@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/floz_models.dart';
+import '../services/auto_select_engine.dart';
 import '../services/link_parser.dart';
 import '../services/device_vault.dart';
 import '../services/nori_crypto_link.dart';
@@ -28,6 +29,7 @@ class FlozController extends ChangeNotifier {
 
   final StorageService _storage;
   final bool _seedDemo;
+  final AutoSelectEngine autoSelect = AutoSelectEngine();
 
   /// Optional error hook wired by main.dart to display the Liquid Glass error reporter.
   void Function(String source, String title, Object error, [StackTrace? stack])?
@@ -163,9 +165,8 @@ class FlozController extends ChangeNotifier {
       final sub = subscriptions[idx];
       final matching = servers.where((s) => s.group == sub.name).toList();
       if (matching.isNotEmpty) {
-        final reachable = matching.where((s) => (s.pingMs ?? 0) > 0).toList()
-          ..sort((a, b) => (a.pingMs ?? 99999).compareTo(b.pingMs ?? 99999));
-        activeServerId = (reachable.isNotEmpty ? reachable.first : matching.first).id;
+        final best = autoSelect.pickBest(matching);
+        activeServerId = (best ?? matching.first).id;
         _rebuildCachedConfig();
         _schedulePersist();
       }
@@ -210,6 +211,15 @@ class FlozController extends ChangeNotifier {
     return generateXrayJson(pretty: true);
   }
 
+  List<ServerNode> _failoverPoolFor(ServerNode? active) {
+    if (active == null || active.isDemo || !settings.autoPickFastest) {
+      return const [];
+    }
+    final scoped = visibleServers;
+    if (scoped.length < 2) return const [];
+    return autoSelect.pickFailoverPool(scoped, primary: active, maxTotal: 3);
+  }
+
   String generateXrayJson({bool pretty = true, bool ignoreCustom = false}) {
     if (!ignoreCustom && hasCustomXray) {
       try {
@@ -221,9 +231,11 @@ class FlozController extends ChangeNotifier {
         return formatted;
       } catch (_) {}
     }
+    final node = activeServer;
     final out = XrayConfigBuilder.buildJson(
-      active: activeServer,
+      active: node,
       servers: servers,
+      failoverNodes: _failoverPoolFor(node),
       mode: routingMode,
       settings: settings,
       pretty: pretty,
@@ -239,9 +251,11 @@ class FlozController extends ChangeNotifier {
         return;
       } catch (_) {}
     }
+    final node = activeServer;
     cachedXrayJson = XrayConfigBuilder.buildJson(
-      active: activeServer,
+      active: node,
       servers: servers,
+      failoverNodes: _failoverPoolFor(node),
       mode: routingMode,
       settings: settings,
       pretty: false,
@@ -575,6 +589,9 @@ class FlozController extends ChangeNotifier {
         activeServerId = snap.nodeId;
         _rebuildCachedConfig();
       }
+      if (activeServerId != null) {
+        autoSelect.recordConnectSuccess(activeServerId!);
+      }
       final elapsed = snap.startedAtMs > 0
           ? Duration(
               milliseconds: (DateTime.now().millisecondsSinceEpoch - snap.startedAtMs)
@@ -602,6 +619,7 @@ class FlozController extends ChangeNotifier {
       sessionDurationNotifier.value = Duration.zero;
       status = TunnelStatus.disconnected;
       if (state == 'error' && snap.error != null && snap.error!.isNotEmpty) {
+        if (node != null) autoSelect.recordFailure(node.id);
         lastVpnError = activeServer?.locked == true ? 'Ошибка подключения к защищённому профилю' : snap.error;
         _emitError('xray', 'Сбой туннеля Xray', lastVpnError!);
       }
@@ -754,30 +772,14 @@ class FlozController extends ChangeNotifier {
     return xrayStatus.label;
   }
 
-  static bool _isBypassNode(ServerNode s) {
-    if (s.country == 'RU') return true;
-    final n = s.name.toLowerCase();
-    return n.contains('обход') ||
-        n.contains('bypass') ||
-        n.contains('whitelist') ||
-        n.contains('белый') ||
-        n.contains('белые списки') ||
-        n.contains('все операторы') ||
-        n.contains('сфо') ||
-        n.contains('резерв');
-  }
-
-  /// Picks the lowest-latency reachable server (prefers non-RU / non-bypass nodes).
-  /// Returns null when no server has a valid positive RTT (never picks `н/д`).
-  ServerNode? pickFastestNode() {
-    final valid = visibleServers
-        .where((s) => s.pingMs != null && s.pingMs! > 0 && s.pingMs! < 5000)
-        .toList();
-    if (valid.isEmpty) return null;
-    final primary = valid.where((s) => !_isBypassNode(s)).toList();
-    final pool = primary.isNotEmpty ? primary : valid;
-    pool.sort((a, b) => a.pingMs!.compareTo(b.pingMs!));
-    return pool.first;
+  /// Picks the best reachable server using [AutoSelectEngine] (EWMA latency,
+  /// failure penalties, 45ms hysteresis, favorite bonus, and bypass fallback).
+  ServerNode? pickFastestNode({Set<String> excludeIds = const {}}) {
+    return autoSelect.pickBest(
+      visibleServers,
+      currentId: activeServerId,
+      excludeIds: excludeIds,
+    );
   }
 
   /// Enables auto-pick and immediately measures/selects the fastest reachable server.
@@ -787,7 +789,7 @@ class FlozController extends ChangeNotifier {
         DateTime.now().difference(_lastPingAt!) < const Duration(minutes: 10) &&
         visibleServers.any(
           (s) =>
-              !_isBypassNode(s) &&
+              !AutoSelectEngine.isBypassNode(s) &&
               s.pingMs != null &&
               s.pingMs! > 0 &&
               s.pingMs! < 5000,
@@ -800,9 +802,9 @@ class FlozController extends ChangeNotifier {
     final best = pickFastestNode();
     if (best != null && best.id != activeServerId) {
       activeServerId = best.id;
-      _rebuildCachedConfig();
-      _restartVpnIfRunning();
     }
+    _rebuildCachedConfig();
+    _restartVpnIfRunning();
     _schedulePersist();
     notifyListeners();
   }
@@ -863,7 +865,11 @@ class FlozController extends ChangeNotifier {
 
   int _request = 0;
 
-  Future<void> _startNative(ServerNode target, String configJson) async {
+  Future<void> _startNative(
+    ServerNode target,
+    String configJson, {
+    bool allowAutoFailover = true,
+  }) async {
     final ticket = ++_request;
     if (NativeStatusBridge.isIOS && status != TunnelStatus.connecting) {
       _sessionTimer?.cancel();
@@ -891,6 +897,23 @@ class FlozController extends ChangeNotifier {
       result = 'error:Проверьте конфигурацию Xray';
     }
     if (ticket != _request || !result.startsWith('error:')) return;
+    autoSelect.recordFailure(target.id);
+    // Automatic 1-shot failover to the next healthy node when autoPickFastest is active.
+    if (allowAutoFailover && settings.autoPickFastest && !hasCustomXray) {
+      final backup = pickFastestNode(excludeIds: {target.id});
+      if (backup != null && !backup.isDemo) {
+        activeServerId = backup.id;
+        _rebuildCachedConfig();
+        _schedulePersist();
+        notifyListeners();
+        await _startNative(
+          backup,
+          cachedXrayJson ?? generateXrayJson(pretty: false),
+          allowAutoFailover: false,
+        );
+        return;
+      }
+    }
     _stopSession();
     final message = target.locked ? 'Не удалось подключить защищённый профиль' : result.substring(6);
     lastVpnError = message;
@@ -933,7 +956,8 @@ class FlozController extends ChangeNotifier {
       return;
     }
 
-    // Fast-connect: run real Xray URL-test if pings are missing OR older than 10 minutes
+    // Fast-connect: reuse fresh pings (<10 min) OR stream-probe with early pick
+    // so we connect within ~0.5–1.5s without waiting for dead servers to time out!
     final attempt = ++_request;
     final prevId = activeServerId;
     final profileId = primarySub?.id;
@@ -943,15 +967,22 @@ class FlozController extends ChangeNotifier {
           _lastPingAt != null &&
           DateTime.now().difference(_lastPingAt!) < const Duration(minutes: 10) &&
           scoped.any(
-            (s) => !_isBypassNode(s) && s.pingMs != null && s.pingMs! > 0 && s.pingMs! < 5000,
+            (s) =>
+                !AutoSelectEngine.isBypassNode(s) &&
+                s.pingMs != null &&
+                s.pingMs! > 0 &&
+                s.pingMs! < 5000,
           );
       if (isPingingAll) {
         status = TunnelStatus.connecting;
         notifyListeners();
-        final deadline = DateTime.now().add(const Duration(seconds: 16));
+        final deadline = DateTime.now().add(const Duration(seconds: 6));
         while (isPingingAll && DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 120));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
           if (attempt != _request || status != TunnelStatus.connecting) return;
+          if (pickFastestNode() != null && pingCompleted >= (pingTotal < 3 ? pingTotal : 3)) {
+            break;
+          }
         }
       } else if (!hasFreshPing &&
           NativeStatusBridge.supportsVpn &&
@@ -959,7 +990,18 @@ class FlozController extends ChangeNotifier {
           scoped.length > 1) {
         status = TunnelStatus.connecting;
         notifyListeners();
-        await pingAll(timeoutMs: 3000).timeout(const Duration(seconds: 14), onTimeout: () {});
+        final earlyGate = Completer<void>();
+        final probeDone = pingAll(
+          timeoutMs: 3000,
+          onFastCandidateReady: () {
+            if (!earlyGate.isCompleted) earlyGate.complete();
+          },
+        );
+        await Future.any<void>([
+          probeDone,
+          earlyGate.future,
+          Future<void>.delayed(const Duration(seconds: 6)),
+        ]);
         // Abort cleanly if user pressed disconnect while probing
         if (attempt != _request || status != TunnelStatus.connecting) return;
       }
@@ -1350,6 +1392,7 @@ class FlozController extends ChangeNotifier {
       if (node.isDemo) {
         await Future<void>.delayed(const Duration(milliseconds: 360));
         node.pingMs = 24 + (node.hashCode.abs() % 64);
+        autoSelect.recordPing(node.id, node.pingMs!);
         return;
       }
       if (NativeStatusBridge.isSupported) {
@@ -1370,6 +1413,9 @@ class FlozController extends ChangeNotifier {
       } else {
         node.pingMs = await PingService.tcpPing(node.host, node.port);
       }
+      if (node.pingMs != null) {
+        autoSelect.recordPing(node.id, node.pingMs!);
+      }
       if (save) await _persist();
     } finally {
       _pingingNodeIds.remove(node.id);
@@ -1381,14 +1427,21 @@ class FlozController extends ChangeNotifier {
   /// - Android: single-inbound libxray.so persistent-socket unified delay, streaming
   ///   individual node RTTs live as soon as each responds (100–300 ms).
   /// - iOS/fallback: DNS-pre-resolved bounded-concurrency TCP ping pool with live callbacks.
-  /// - Tapping again cancels cleanly via [cancelPingAll].
-  Future<void> pingAll({int timeoutMs = 3500}) async {
+  /// - Fires [onFastCandidateReady] early once a low-latency primary node responds so
+  ///   fast-connect starts in ~0.5–1.5s without waiting for dead servers to time out.
+  Future<void> pingAll({
+    int timeoutMs = 3500,
+    VoidCallback? onFastCandidateReady,
+  }) async {
     final target = visibleServers;
     if (isPingingAll || target.isEmpty) return;
 
     final revision = _scopeRevision;
     final runId = ++_pingRunSeq;
     final byId = {for (final n in target) n.id: n};
+    final startedAt = DateTime.now();
+    var fastNotified = false;
+    var fastPrimaryHits = 0;
 
     isPingingAll = true;
     pingTotal = target.length;
@@ -1427,8 +1480,22 @@ class FlozController extends ChangeNotifier {
       final node = byId[id];
       if (node == null) return;
       node.pingMs = ms;
+      autoSelect.recordPing(id, ms);
       if (_pingingNodeIds.remove(id)) {
         pingCompleted++;
+      }
+      if (!fastNotified && onFastCandidateReady != null && ms > 0 && ms < 5000) {
+        if (!AutoSelectEngine.isBypassNode(node) && ms < 180) {
+          fastPrimaryHits++;
+        }
+        final minSample = target.length < 3 ? target.length : 3;
+        final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+        if ((fastPrimaryHits >= 1 && pingCompleted >= minSample) ||
+            (fastPrimaryHits >= 2) ||
+            (elapsed >= 1300 && pickFastestNode() != null)) {
+          fastNotified = true;
+          onFastCandidateReady();
+        }
       }
       scheduleUiFlush(immediate: _pingingNodeIds.isEmpty);
     }
@@ -1558,6 +1625,7 @@ class FlozController extends ChangeNotifier {
 
   Future<void> resetDemoData() async {
     cancelPingAll(notify: false);
+    autoSelect.clear();
     _stopSession();
     _persistTimer?.cancel();
     selectedSubscriptionId = null;
