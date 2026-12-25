@@ -61,7 +61,7 @@ class UpdateManifest {
     final parsedCode = (json['versionCode'] as num?)?.toInt() ?? 0;
     return UpdateManifest(
       enabled: json['enabled'] as bool? ?? true,
-      version: (json['version'] ?? '0.23').toString(),
+      version: (json['version'] ?? FlozAppInfo.version).toString(),
       versionCode: parsedCode,
       sizeLabel: (json['size'] ?? json['size_label'] ?? '').toString(),
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
@@ -80,8 +80,8 @@ class UpdateManifest {
   /// Sample matching the exact API JSON contract (used ONLY inside hidden Dev Menu or `?preview=update`).
   factory UpdateManifest.previewSample() => const UpdateManifest(
         enabled: true,
-        version: '0.23',
-        versionCode: 23,
+        version: '1.0.2',
+        versionCode: 3,
         sizeLabel: '24.9 МБ',
         sizeBytes: 24900000,
         title: 'Доступно обновление',

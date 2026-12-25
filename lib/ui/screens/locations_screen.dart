@@ -255,7 +255,7 @@ Widget buildFlozImportSheetBody(
                           controller: nameCtrl,
                           decoration: const InputDecoration(
                             filled: false,
-                            hintText: 'Название (например, Моя подписка)',
+                            hintText: 'Название (например, Основная)',
                             border: InputBorder.none,
                             focusedBorder: InputBorder.none,
                           ),
