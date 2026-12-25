@@ -173,11 +173,11 @@ class _FlozAboutCardState extends State<FlozAboutCard> {
                       ),
                       const SizedBox(width: 7),
                       const Text(
-                        'OPEN-SOURCE · MIT · v${FlozAppInfo.version}',
+                        'Версия ${FlozAppInfo.version}',
                         style: TextStyle(
-                          fontSize: 9.8,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.55,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.1,
                           color: FlozColors.mintSoft,
                         ),
                       ),
@@ -377,12 +377,13 @@ class _FlozAboutCardState extends State<FlozAboutCard> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  '© 2026 Nori Contributors · MIT License\nИсходный код открыт · 7 нажатий на «Версия» открывают режим разработчика',
+                  '© 2026 Nori Contributors\nMIT License · Open Source',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 10.1,
-                    height: 1.38,
+                    fontSize: 11.0,
+                    height: 1.45,
                     color: FlozColors.tertiary,
+                    letterSpacing: 0.1,
                   ),
                 ),
                 const SizedBox(height: 14),
