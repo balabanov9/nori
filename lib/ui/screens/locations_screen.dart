@@ -390,6 +390,7 @@ class LocationsScreen extends StatefulWidget {
 
 class _LocationsScreenState extends State<LocationsScreen> {
   String _query = '';
+  bool _sortByPing = false;
 
   @override
   Widget build(BuildContext context) {
@@ -400,6 +401,13 @@ class _LocationsScreenState extends State<LocationsScreen> {
       return s.name.toLowerCase().contains(q) ||
           s.country.toLowerCase().contains(q);
     }).toList();
+    if (_sortByPing) {
+      filtered.sort((a, b) {
+        final ap = (a.pingMs != null && a.pingMs! > 0) ? a.pingMs! : 999999;
+        final bp = (b.pingMs != null && b.pingMs! > 0) ? b.pingMs! : 999999;
+        return ap.compareTo(bp);
+      });
+    }
 
     final sub = widget.ctrl.primarySub;
 
@@ -491,6 +499,49 @@ class _LocationsScreenState extends State<LocationsScreen> {
                               ),
                             ),
                           ),
+                          PressScale(
+                            scale: 0.92,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _sortByPing = !_sortByPing);
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: _sortByPing
+                                    ? FlozColors.mint.withValues(alpha: 0.20)
+                                    : const Color(0x14FFFFFF),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: _sortByPing
+                                      ? FlozColors.mint.withValues(alpha: 0.50)
+                                      : const Color(0x28FFFFFF),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.bolt_rounded,
+                                    size: 13.5,
+                                    color: _sortByPing ? FlozColors.mintSoft : FlozColors.secondary,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'По пингу',
+                                    style: TextStyle(
+                                      fontSize: 11.2,
+                                      fontWeight: FontWeight.w600,
+                                      color: _sortByPing ? FlozColors.mintSoft : FlozColors.secondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (sub == null) const SizedBox(width: 6),
                           if (sub == null)
                             PressScale(
                               scale: 0.92,

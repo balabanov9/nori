@@ -15,6 +15,7 @@ class SubscriptionResult {
     required this.expireAt,
     this.profileTitle,
     this.announce = '',
+    this.updateIntervalHours = 12,
   });
 
   final List<ServerNode> nodes;
@@ -23,6 +24,7 @@ class SubscriptionResult {
   final DateTime? expireAt;
   final String? profileTitle;
   final String announce;
+  final int updateIntervalHours;
 }
 
 class SubscriptionService {
@@ -123,6 +125,8 @@ class SubscriptionService {
 
     final profileTitle = _decodeProfileTitle(res.headers);
     final announce = _decodeHeaderText(res.headers['announce'] ?? '');
+    final intervalRaw = int.tryParse((res.headers['profile-update-interval'] ?? '').trim());
+    final updateIntervalHours = (intervalRaw != null && intervalRaw > 0) ? intervalRaw.clamp(1, 168) : 12;
     final effectiveGroup = (preferGroup && group.trim().isNotEmpty)
         ? group.trim()
         : (profileTitle ?? group);
@@ -134,6 +138,7 @@ class SubscriptionService {
       expireAt: expireAt,
       profileTitle: profileTitle,
       announce: announce,
+      updateIntervalHours: updateIntervalHours,
     );
   }
 }

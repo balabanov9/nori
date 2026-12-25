@@ -662,4 +662,56 @@ void main() {
     expect(hySet['up'], '50 mbps');
     expect(hySet['down'], '200 mbps');
   });
+
+  test('v113_fragment_and_interval_test: anti-DPI fragment skips HY2 and clamps interval', () {
+    final sOff = FlozSettings(fragmentMode: 'off');
+    final sStrong = FlozSettings(fragmentMode: 'strong');
+    final vless = ServerNode(
+      id: 'v1',
+      name: 'DE',
+      protocol: ProxyProtocol.vless,
+      host: 'example.com',
+      port: 443,
+      rawUri: 'vless://00000000-0000-0000-0000-000000000000@example.com:443?security=reality&pbk=abc&sid=12#DE',
+      group: 'T',
+      country: 'DE',
+      network: 'tcp',
+      security: 'reality',
+      uuidOrPass: '00000000-0000-0000-0000-000000000000',
+      publicKey: 'abc',
+      shortId: '12',
+    );
+    final offCfg = jsonDecode(XrayConfigBuilder.buildJson(
+      active: vless, servers: [vless], mode: RoutingMode.rule, settings: sOff,
+    )) as Map<String, dynamic>;
+    expect((offCfg['outbounds'] as List).any((o) => o['tag'] == 'fragment'), isFalse);
+
+    final onCfg = jsonDecode(XrayConfigBuilder.buildJson(
+      active: vless, servers: [vless], mode: RoutingMode.rule, settings: sStrong,
+    )) as Map<String, dynamic>;
+    final outs = onCfg['outbounds'] as List;
+    expect(outs.any((o) => o['tag'] == 'fragment'), isTrue);
+    expect(outs.first['streamSettings']['sockopt']['dialerProxy'], 'fragment');
+
+    final hy2 = ServerNode(
+      id: 'h1',
+      name: 'FI HY2',
+      protocol: ProxyProtocol.hysteria2,
+      host: 'example.com',
+      port: 6472,
+      rawUri: 'hy2://pass@example.com:6472?sni=example.com#FI',
+      group: 'T',
+      country: 'FI',
+      network: 'hysteria',
+      security: 'tls',
+      uuidOrPass: 'pass',
+    );
+    final hyCfg = jsonDecode(XrayConfigBuilder.buildJson(
+      active: hy2, servers: [hy2], mode: RoutingMode.rule, settings: sStrong,
+    )) as Map<String, dynamic>;
+    expect((hyCfg['outbounds'] as List).any((o) => o['tag'] == 'fragment'), isFalse);
+
+    final sub = SubscriptionInfo.fromJson({'id': 's', 'name': 'N', 'url': 'https://x', 'updateIntervalHours': 999});
+    expect(sub.updateIntervalHours, 168);
+  });
 }

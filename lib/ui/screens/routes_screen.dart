@@ -558,6 +558,91 @@ class _RoutesScreenState extends State<RoutesScreen> {
                 value: s.blockQuic,
                 onChanged: (v) => widget.ctrl.updateSettings((x) => x.blockQuic = v),
               ),
+              const Divider(indent: 57),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        SquircleIcon(
+                          icon: Icons.grain_rounded,
+                          color: Color(0xFF0369A1),
+                        ),
+                        SizedBox(width: 13),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Фрагментация TLS (Анти-DPI)',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Дробит ClientHello для обхода DPI (только TCP/TLS/REALITY)',
+                                style: TextStyle(fontSize: 12, color: FlozColors.secondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (final opt in const [
+                          ('off', 'Выкл'),
+                          ('soft', 'Мягкая'),
+                          ('strong', 'Сильная'),
+                        ]) ...[
+                          Expanded(
+                            child: PressScale(
+                              scale: 0.96,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.ctrl.updateSettings((x) => x.fragmentMode = opt.$1);
+                              },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(11),
+                                  color: s.fragmentMode == opt.$1
+                                      ? FlozColors.mint.withValues(alpha: 0.22)
+                                      : const Color(0x12FFFFFF),
+                                  border: Border.all(
+                                    color: s.fragmentMode == opt.$1
+                                        ? FlozColors.mint.withValues(alpha: 0.55)
+                                        : const Color(0x1EFFFFFF),
+                                    width: s.fragmentMode == opt.$1 ? 1.0 : 0.7,
+                                  ),
+                                ),
+                                child: Text(
+                                  opt.$2,
+                                  style: TextStyle(
+                                    fontSize: 12.6,
+                                    fontWeight: s.fragmentMode == opt.$1
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: s.fragmentMode == opt.$1
+                                        ? FlozColors.mintSoft
+                                        : FlozColors.secondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (opt.$1 != 'strong') const SizedBox(width: 7),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
               if (!NativeStatusBridge.isIOS) const Divider(indent: 57),
               if (!NativeStatusBridge.isIOS) PressScale(
                 scale: 0.985,

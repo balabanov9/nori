@@ -503,6 +503,7 @@ class FlozController extends ChangeNotifier {
     refreshDisplayPerf();
     NativeStatusBridge.listenVpnState(_applyNativeSnapshot);
     await syncNativeVpnState();
+    unawaited(_autoRefreshStaleSubscriptions());
     NativeStatusBridge.requestNotificationPermission();
   }
 
@@ -563,6 +564,32 @@ class FlozController extends ChangeNotifier {
       }
       checkXrayCore();
       notifyListeners();
+    }
+  }
+
+  bool _autoRefreshing = false;
+
+  /// Silently refreshes subscriptions whose provider update interval has elapsed.
+  Future<void> _autoRefreshStaleSubscriptions() async {
+    if (_autoRefreshing || !settings.autoUpdateSubs || isImporting) return;
+    final now = DateTime.now();
+    final stale = subscriptions.where((s) {
+      if (s.isDemo) return false;
+      final u = s.url.trim();
+      if (!u.startsWith('https://') && !u.startsWith('http://')) return false;
+      final age = now.difference(s.updatedAt);
+      return age.inHours >= s.updateIntervalHours.clamp(1, 168);
+    }).toList();
+    if (stale.isEmpty) return;
+    _autoRefreshing = true;
+    try {
+      for (final sub in stale) {
+        try {
+          await refreshSubscription(sub);
+        } catch (_) {}
+      }
+    } finally {
+      _autoRefreshing = false;
     }
   }
 
@@ -1039,6 +1066,7 @@ class FlozController extends ChangeNotifier {
             totalBytes: res.totalBytes,
             expireAt: res.expireAt,
             announce: res.announce,
+            updateIntervalHours: res.updateIntervalHours,
           ),
         );
         final firstInGroup = servers.firstWhere(

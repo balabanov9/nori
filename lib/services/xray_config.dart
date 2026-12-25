@@ -226,6 +226,7 @@ class XrayConfigBuilder {
       ],
       'outbounds': [
         proxyOutbound,
+        ..._buildFragmentOutbounds(proxyOutbound, settings),
         {
           'tag': 'direct',
           'protocol': 'freedom',
@@ -258,6 +259,55 @@ class XrayConfigBuilder {
     return pretty
         ? const JsonEncoder.withIndent('  ').convert(config)
         : jsonEncode(config);
+  }
+
+  /// Adds a freedom TLS-ClientHello fragment outbound for TCP-based proxy nodes
+  /// when anti-DPI fragmentation is enabled ('soft' | 'strong'). Skips UDP/Hysteria2.
+  static List<Map<String, dynamic>> _buildFragmentOutbounds(
+    Map<String, dynamic> proxyOutbound,
+    FlozSettings settings,
+  ) {
+    final mode = settings.fragmentMode.trim().toLowerCase();
+    if (mode != 'soft' && mode != 'strong') return const [];
+    final proto = (proxyOutbound['protocol'] ?? '').toString().toLowerCase();
+    if (proto == 'hysteria' || proto == 'hysteria2' || proto == 'wireguard') {
+      return const [];
+    }
+    final stream = proxyOutbound['streamSettings'];
+    if (stream is! Map<String, dynamic>) return const [];
+    final net = (stream['network'] ?? 'tcp').toString().toLowerCase();
+    if (net == 'hysteria' || net == 'quic' || net == 'kcp') return const [];
+    final sec = (stream['security'] ?? 'none').toString().toLowerCase();
+    if (sec != 'tls' && sec != 'reality') return const [];
+
+    final sockopt = (stream['sockopt'] is Map<String, dynamic>)
+        ? (stream['sockopt'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+    if ((sockopt['dialerProxy'] ?? '').toString().isNotEmpty) return const [];
+    sockopt['dialerProxy'] = 'fragment';
+    stream['sockopt'] = sockopt;
+
+    final isStrong = mode == 'strong';
+    return [
+      {
+        'tag': 'fragment',
+        'protocol': 'freedom',
+        'settings': {
+          'domainStrategy': 'AsIs',
+          'fragment': {
+            'packets': 'tlshello',
+            'length': isStrong ? '1-3' : '10-20',
+            'interval': isStrong ? '5-15' : '10-20',
+          },
+        },
+        'streamSettings': {
+          'sockopt': {
+            'tcpNoDelay': true,
+            'tcpKeepAliveInterval': 15,
+          },
+        },
+      },
+    ];
   }
 
   static String _extractQueryParam(ServerNode node, String key) {

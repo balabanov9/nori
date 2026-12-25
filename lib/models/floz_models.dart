@@ -213,6 +213,7 @@ class SubscriptionInfo {
     this.totalBytes = 0,
     this.expireAt,
     this.announce = '',
+    this.updateIntervalHours = 12,
     this.isDemo = false,
   });
 
@@ -225,6 +226,7 @@ class SubscriptionInfo {
   int totalBytes;
   DateTime? expireAt;
   String announce;
+  int updateIntervalHours;
   bool isDemo;
 
   double get usageRatio {
@@ -250,6 +252,7 @@ class SubscriptionInfo {
         'totalBytes': totalBytes,
         'expireAt': expireAt?.toIso8601String(),
         'announce': announce,
+        'updateIntervalHours': updateIntervalHours,
         'isDemo': isDemo,
       };
 
@@ -265,6 +268,7 @@ class SubscriptionInfo {
         totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
         expireAt: DateTime.tryParse(json['expireAt'] as String? ?? ''),
         announce: json['announce'] as String? ?? '',
+        updateIntervalHours: ((json['updateIntervalHours'] as num?)?.toInt() ?? 12).clamp(1, 168),
         isDemo: json['isDemo'] as bool? ?? false,
       );
 }
@@ -278,6 +282,7 @@ class FlozSettings {
     this.tunMode = true,
     this.tcpFastOpen = true,
     this.blockQuic = true,
+    this.fragmentMode = 'off',
     this.hy2UpMbps = 0,
     this.hy2DownMbps = 0,
     this.autoPickFastest = false,
@@ -305,6 +310,7 @@ class FlozSettings {
   bool tunMode;
   bool tcpFastOpen;
   bool blockQuic;
+  String fragmentMode; // 'off' | 'soft' | 'strong'
   int hy2UpMbps;
   int hy2DownMbps;
   bool autoPickFastest;
@@ -330,6 +336,7 @@ class FlozSettings {
         'tunMode': tunMode,
         'tcpFastOpen': tcpFastOpen,
         'blockQuic': blockQuic,
+        'fragmentMode': fragmentMode,
         'hy2UpMbps': hy2UpMbps,
         'hy2DownMbps': hy2DownMbps,
         'autoPickFastest': autoPickFastest,
@@ -356,6 +363,7 @@ class FlozSettings {
         tunMode: json['tunMode'] as bool? ?? true,
         tcpFastOpen: json['tcpFastOpen'] as bool? ?? true,
         blockQuic: json['blockQuic'] as bool? ?? true,
+        fragmentMode: (json['fragmentMode'] as String?) ?? 'off',
         hy2UpMbps: (json['hy2UpMbps'] as num?)?.toInt() ?? 0,
         hy2DownMbps: (json['hy2DownMbps'] as num?)?.toInt() ?? 0,
         autoPickFastest: json['autoPickFastest'] as bool? ?? false,
