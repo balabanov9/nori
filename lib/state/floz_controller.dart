@@ -443,6 +443,7 @@ class FlozController extends ChangeNotifier {
         result.add(s);
       } else {
         removed += 1;
+        existing.favorite = existing.favorite || s.favorite;
         if ((existing.pingMs == null || existing.pingMs! <= 0) &&
             s.pingMs != null &&
             s.pingMs! > 0) {
@@ -1006,6 +1007,23 @@ class FlozController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleFavorite(ServerNode node) {
+    node.favorite = !node.favorite;
+    _haptic();
+    _schedulePersist();
+    notifyListeners();
+  }
+
+  // Refresh regenerates IDs. Only compare nodes from the same subscription.
+  static void restoreFavorites(Iterable<ServerNode> previous, Iterable<ServerNode> updated) {
+    Object endpoint(ServerNode s) =>
+        (s.protocol, s.host.toLowerCase(), s.port, s.name, s.network, s.path, s.sni);
+    final favorites = previous.where((s) => s.favorite).map(endpoint).toSet();
+    for (final node in updated) {
+      node.favorite = favorites.contains(endpoint(node));
+    }
+  }
+
   Future<String> importInput(
     String raw, {
     String? customName,
@@ -1046,6 +1064,10 @@ class FlozController extends ChangeNotifier {
             .where((s) => s.url.trim() == text)
             .map((s) => s.name)
             .toSet();
+        restoreFavorites(
+          servers.where((s) => oldGroupNames.contains(s.group)),
+          res.nodes,
+        );
         servers.removeWhere(
           (s) => s.isDemo || s.group == resolvedName || oldGroupNames.contains(s.group),
         );

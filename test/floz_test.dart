@@ -1,3 +1,4 @@
+import 'package:flozvpn_app/ui/widgets/nori_crypto_sheet.dart';
 import 'package:flozvpn_app/ui/widgets/apple_glass_dialog.dart';
 import 'package:flozvpn_app/ui/floz_shell.dart';
 import 'dart:convert';
@@ -320,6 +321,41 @@ void main() {
     });
     await tester.pumpAndSettle();
   }
+
+  testWidgets('encryptor uses the app Material localizations', (tester) async {
+    final ctrl = FlozController();
+    addTearDown(ctrl.dispose);
+    await pumpPhone(tester, ctrl, tab: 4);
+    final ctx = tester.element(find.byType(Scaffold).first);
+    final sheet = showNoriEncryptSheet(ctx);
+    await tester.pumpAndSettle();
+    expect(find.text('Создать nori://crypt1/...'), findsOneWidget);
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+    await sheet;
+  });
+
+  testWidgets('favorite survives storage and refresh without selecting a node', (tester) async {
+    final ctrl = FlozController();
+    addTearDown(ctrl.dispose);
+    await pumpPhone(tester, ctrl, tab: 1);
+    final selected = ctrl.activeServerId;
+    await tester.tap(find.byTooltip('В избранное').first);
+    await tester.pumpAndSettle();
+    final saved = ctrl.visibleServers.singleWhere((s) => s.favorite);
+    expect(ctrl.activeServerId, selected);
+    final restored = ServerNode.fromJson(saved.toJson());
+    expect(restored.favorite, isTrue);
+    final refreshed = ServerNode.fromJson({...saved.toJson(), 'id': 'new', 'favorite': false});
+    FlozController.restoreFavorites([restored], [refreshed]);
+    expect(refreshed.favorite, isTrue);
+    await tester.tap(find.text('Избранное'));
+    await tester.pumpAndSettle();
+    expect(find.text('ДОСТУПНЫЕ СЕРВЕРЫ · 1'), findsOneWidget);
+    await tester.tap(find.text('А–Я'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Убрать из избранного'), findsOneWidget);
+  });
 
   testWidgets('renders all 12 public-clean Nori golden screenshots', (tester) async {
     final c1 = FlozController();

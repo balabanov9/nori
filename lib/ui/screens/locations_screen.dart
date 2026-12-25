@@ -213,7 +213,7 @@ Widget buildFlozImportSheetBody(
                       const SizedBox(height: 10),
                       Text(
                         devMode
-                            ? 'Режим разработчика: доступны ссылки https://, ключи и Xray JSON.'
+                            ? 'Вставьте ссылку на подписку, ключ VPN, ссылку Nori или Xray JSON.'
                             : 'Вставьте ссылку на подписку, ключ VPN или ссылку Nori.',
                         style: const TextStyle(
                           fontSize: 13,
@@ -400,17 +400,54 @@ class LocationsScreen extends StatefulWidget {
 class _LocationsScreenState extends State<LocationsScreen> {
   String _query = '';
   bool _sortByPing = false;
+  bool _byName = false;
+  bool _favorites = false;
+  bool _responsive = false;
+  ProxyProtocol? _protocol;
+
+  Widget _chip(String label, IconData icon, bool active, VoidCallback action) {
+    final color = active ? FlozColors.mintSoft : FlozColors.secondary;
+    return Semantics(
+      button: true, selected: active,
+      child: PressScale(
+        scale: 0.94,
+        onTap: () => setState(action),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          margin: const EdgeInsets.only(right: 7, top: 4, bottom: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? const Color(0x3038BDF8) : const Color(0x11FFFFFF),
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: active ? const Color(0x8038BDF8) : const Color(0x25FFFFFF)),
+          ),
+          child: Row(children: [
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 5),
+            Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
     final scopedServers = widget.ctrl.visibleServers;
+    final protocols = scopedServers.map((s) => s.protocol).toSet();
+    final selectedProtocol = protocols.contains(_protocol) ? _protocol : null;
     final filtered = scopedServers.where((s) {
+      if (_favorites && !s.favorite) return false;
+      if (_responsive && (s.pingMs ?? 0) <= 0) return false;
+      if (selectedProtocol != null && s.protocol != selectedProtocol) return false;
       if (q.isEmpty) return true;
       return s.name.toLowerCase().contains(q) ||
           s.country.toLowerCase().contains(q);
     }).toList();
-    if (_sortByPing) {
+    if (_byName) {
+      filtered.sort((a,b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+    } else if (_sortByPing) {
       filtered.sort((a, b) {
         final ap = (a.pingMs != null && a.pingMs! > 0) ? a.pingMs! : 999999;
         final bp = (b.pingMs != null && b.pingMs! > 0) ? b.pingMs! : 999999;
@@ -491,7 +528,25 @@ class _LocationsScreenState extends State<LocationsScreen> {
                     const SizedBox(height: 16),
                     _SubscriptionCard(sub: sub, ctrl: widget.ctrl),
                   ],
-                  const SizedBox(height: 20),
+                  if (scopedServers.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(children: [
+                        _chip('Избранное', Icons.star_rounded, _favorites, () => _favorites = !_favorites),
+                        _chip('С пингом', Icons.network_check_rounded, _responsive, () => _responsive = !_responsive),
+                        _chip('А–Я', Icons.sort_by_alpha_rounded, _byName, () {
+                          _byName = !_byName;
+                          _sortByPing = false;
+                        }),
+                        if (protocols.length > 1)
+                          for (final p in protocols)
+                            _chip(p.label, Icons.layers_outlined, selectedProtocol == p,
+                                () => _protocol = selectedProtocol == p ? null : p),
+                      ]),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
                   if (scopedServers.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
@@ -512,7 +567,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                             scale: 0.92,
                             onTap: () {
                               HapticFeedback.selectionClick();
-                              setState(() => _sortByPing = !_sortByPing);
+                              setState(() { _byName = false; _sortByPing = !_sortByPing; });
                             },
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 180),
@@ -667,7 +722,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
               ),
             )
           else if (filtered.isEmpty)
-            const SliverPadding(
+            SliverPadding(
               padding: EdgeInsets.fromLTRB(18, 0, 18, 112),
               sliver: SliverToBoxAdapter(
                 child: LiquidGlass(
@@ -679,8 +734,11 @@ class _LocationsScreenState extends State<LocationsScreen> {
                   padding: EdgeInsets.all(20),
                   child: Center(
                     child: Text(
-                      'Ничего не найдено',
-                      style: TextStyle(color: FlozColors.secondary),
+                      _responsive ? 'Нет ответов. Нажмите спидометр, чтобы проверить пинг.'
+                          : _favorites ? 'Нет совпадений. Добавьте сервер в избранное кнопкой ★.'
+                          : 'Ничего не найдено',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: FlozColors.secondary),
                     ),
                   ),
                 ),
@@ -704,6 +762,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                     // Spin ONLY while an active pingAll is running — never spin infinitely at idle!
                     pinging: widget.ctrl.isPingingAll && node.pingMs == null,
                     onTap: () => widget.ctrl.selectServer(node.id),
+                    onFavorite: () => widget.ctrl.toggleFavorite(node),
                     onPing: () => widget.ctrl.pingOne(node),
                   );
                 },
@@ -1080,6 +1139,7 @@ class _LocationSliverRow extends StatelessWidget {
     required this.pinging,
     required this.onTap,
     required this.onPing,
+    required this.onFavorite,
   });
 
   final ServerNode node;
@@ -1089,6 +1149,7 @@ class _LocationSliverRow extends StatelessWidget {
   final bool pinging;
   final VoidCallback onTap;
   final VoidCallback onPing;
+  final VoidCallback onFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -1136,7 +1197,13 @@ class _LocationSliverRow extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: node.favorite ? 'Убрать из избранного' : 'В избранное',
+                    onPressed: onFavorite,
+                    constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+                    icon: Icon(node.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+                        size: 21, color: node.favorite ? FlozColors.mintSoft : FlozColors.tertiary),
+                  ),
                   GestureDetector(
                     onTap: onPing,
                     child: Padding(

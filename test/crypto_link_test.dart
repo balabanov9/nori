@@ -1,6 +1,6 @@
 import 'package:flozvpn_app/services/nori_crypto_link.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:flozvpn_app/state/floz_controller.dart';
 import 'package:flozvpn_app/ui/widgets/nori_crypto_sheet.dart';
 

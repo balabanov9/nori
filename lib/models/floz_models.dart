@@ -103,6 +103,7 @@ class ServerNode {
     this.alpn = '',
     this.cipher = '',
     this.pingMs,
+    this.favorite = false,
     this.isDemo = false,
   });
 
@@ -129,6 +130,7 @@ class ServerNode {
   final String alpn;
   final String cipher;
   final bool isDemo;
+  bool favorite;
   int? pingMs; // null = not measured, -1 = timeout
 
   static final _emojiFlagPrefix = RegExp(
@@ -171,6 +173,7 @@ class ServerNode {
         'alpn': alpn,
         'cipher': cipher,
         'pingMs': pingMs,
+        'favorite': favorite,
         'isDemo': isDemo,
       };
 
@@ -197,6 +200,7 @@ class ServerNode {
         serviceName: json['serviceName'] as String? ?? '',
         alpn: json['alpn'] as String? ?? '',
         cipher: json['cipher'] as String? ?? '',
+        favorite: json['favorite'] == true,
         pingMs: (json['pingMs'] as num?)?.toInt(),
         isDemo: json['isDemo'] as bool? ?? false,
       );
