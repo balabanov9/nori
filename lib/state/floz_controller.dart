@@ -260,19 +260,8 @@ class FlozController extends ChangeNotifier {
     _restartTimer?.cancel();
     if (status == TunnelStatus.connected) {
       final node = activeServer;
-      if (NativeStatusBridge.isSupported && node != null && !node.isDemo) {
-        NativeStatusBridge.startVpn(
-          configJson: cachedXrayJson ?? generateXrayJson(pretty: false),
-          country: node.country,
-          nodeName: node.name,
-          nodeId: node.id,
-          socksPort: settings.socksPort,
-          startedAtMs:
-              DateTime.now().millisecondsSinceEpoch - sessionDuration.inMilliseconds,
-          islandEnabled: true,
-          tunMode: settings.tunMode,
-          disallowedApps: settings.disallowedApps,
-        );
+      if (NativeStatusBridge.supportsVpn && node != null && !node.isDemo) {
+        _startNative(node, cachedXrayJson ?? generateXrayJson(pretty: false));
       }
     }
   }
@@ -577,12 +566,16 @@ class FlozController extends ChangeNotifier {
     }
   }
 
-  /// Syncs UI tunnel state & elapsed clock from the live Android VpnService.
-  /// Fixes UI showing "Не подключено" after minimizing or Activity recreation.
+  /// Syncs the session clock and status after returning from the background.
   Future<void> syncNativeVpnState() async {
-    if (!NativeStatusBridge.isSupported) return;
+    if (!NativeStatusBridge.supportsVpn) return;
+    final ticket = _request;
     final snap = await NativeStatusBridge.getVpnState();
-    if (snap == null) return;
+    if (snap == null || ticket != _request) return;
+    if (NativeStatusBridge.isIOS) {
+      _applyNativeSnapshot(snap);
+      return;
+    }
     if (snap.running || snap.state == 'connected' || snap.state == 'connecting') {
       _applyNativeSnapshot(snap);
     } else if (status != TunnelStatus.disconnected) {
@@ -667,10 +660,22 @@ class FlozController extends ChangeNotifier {
         apiPort: settings.apiPort,
       );
 
+  Future<XrayProbeStatus> _probeCore() async =>
+      NativeStatusBridge.isIOS ? _iosStatus : _core.probe();
+
+  XrayProbeStatus get _iosStatus {
+    final running = status == TunnelStatus.connected;
+    return XrayProbeStatus(
+      packetTunnel: running,
+      socksUp: false, httpUp: false, apiUp: false,
+      label: running ? 'Xray · туннель iOS активен' : 'Туннель iOS отключён',
+    );
+  }
+
   Future<String> checkXrayCore() async {
     checkingCore = true;
     notifyListeners();
-    xrayStatus = await _core.probe();
+    xrayStatus = await _probeCore();
     checkingCore = false;
     notifyListeners();
     return xrayStatus.label;
@@ -750,6 +755,59 @@ class FlozController extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool get canAttemptConnection => kIsWeb || NativeStatusBridge.supportsVpn;
+
+  void _stopSession() {
+    _request++;
+    _sessionTimer?.cancel();
+    _connectTimer?.cancel();
+    _restartTimer?.cancel();
+    sessionDuration = Duration.zero;
+    sessionDurationNotifier.value = Duration.zero;
+    status = TunnelStatus.disconnected;
+    if (NativeStatusBridge.isIOS) xrayStatus = _iosStatus;
+    if (NativeStatusBridge.supportsVpn) {
+      unawaited(NativeStatusBridge.stopVpn());
+    }
+  }
+
+  int _request = 0;
+
+  Future<void> _startNative(ServerNode target, String configJson) async {
+    final ticket = ++_request;
+    if (NativeStatusBridge.isIOS && status != TunnelStatus.connecting) {
+      _sessionTimer?.cancel();
+      status = TunnelStatus.connecting;
+      xrayStatus = _iosStatus;
+      notifyListeners();
+    }
+    String result;
+    try {
+      result = await NativeStatusBridge.startVpn(
+        configJson: NativeStatusBridge.isIOS
+            ? XrayConfigBuilder.forPacketTunnel(configJson, custom: hasCustomXray)
+            : configJson,
+        country: target.country,
+        nodeName: target.name,
+        nodeId: target.id,
+        dnsServer: settings.dnsServer,
+        socksPort: settings.socksPort,
+        startedAtMs: DateTime.now().millisecondsSinceEpoch - sessionDuration.inMilliseconds,
+        islandEnabled: true,
+        tunMode: settings.tunMode,
+        disallowedApps: settings.disallowedApps,
+      );
+    } catch (_) {
+      result = 'error:Проверьте конфигурацию Xray';
+    }
+    if (ticket != _request || !result.startsWith('error:')) return;
+    _stopSession();
+    final message = result.substring(6);
+    lastVpnError = message;
+    _emitError('xray', 'Не удалось запустить VPN', message);
+    notifyListeners();
+  }
+
   void toggleConnect() {
     _toggleConnectAsync();
   }
@@ -759,20 +817,23 @@ class FlozController extends ChangeNotifier {
     _connectTimer?.cancel();
     lastVpnError = null;
     if (status == TunnelStatus.connected || status == TunnelStatus.connecting) {
-      _sessionTimer?.cancel();
-      sessionDuration = Duration.zero;
-      sessionDurationNotifier.value = Duration.zero;
-      status = TunnelStatus.disconnected;
-      if (NativeStatusBridge.isSupported) {
-        NativeStatusBridge.stopVpn();
-      }
+      _stopSession();
       notifyListeners();
       return;
     }
     final node = activeServer;
     if (node == null) return;
 
+    if (!canAttemptConnection || (!kIsWeb && node.isDemo)) {
+      lastVpnError = !canAttemptConnection
+          ? 'В этой сборке VPN недоступен. Трафик не защищён.'
+          : 'Добавьте подписку для подключения к VPN.';
+      notifyListeners();
+      return;
+    }
+
     // Fast-connect: run real Xray URL-test if pings are missing OR older than 10 minutes
+    final attempt = ++_request;
     final prevId = activeServerId;
     var target = node;
     if (settings.autoPickFastest) {
@@ -788,19 +849,20 @@ class FlozController extends ChangeNotifier {
         final deadline = DateTime.now().add(const Duration(seconds: 16));
         while (isPingingAll && DateTime.now().isBefore(deadline)) {
           await Future<void>.delayed(const Duration(milliseconds: 120));
-          if (status != TunnelStatus.connecting) return;
+          if (attempt != _request || status != TunnelStatus.connecting) return;
         }
       } else if (!hasFreshPing &&
-          NativeStatusBridge.isSupported &&
+          NativeStatusBridge.supportsVpn &&
           !node.isDemo &&
           servers.length > 1) {
         status = TunnelStatus.connecting;
         notifyListeners();
         await pingAll().timeout(const Duration(seconds: 16), onTimeout: () {});
         // Abort cleanly if user pressed disconnect while probing
-        if (status != TunnelStatus.connecting) return;
+        if (attempt != _request || status != TunnelStatus.connecting) return;
       }
       final best = pickFastestNode();
+      // iOS uses TCP timing only. UDP-only servers may have no sample.
       if (best != null) {
         activeServerId = best.id;
         target = best;
@@ -822,35 +884,20 @@ class FlozController extends ChangeNotifier {
         ? cachedXrayJson!
         : generateXrayJson(pretty: false);
 
-    // Real embedded Xray-core + hev-socks5-tunnel on Android for non-demo nodes
-    if (NativeStatusBridge.isSupported && !target.isDemo) {
+    // A native session becomes connected only on confirmation from the OS.
+    if (NativeStatusBridge.supportsVpn && !target.isDemo) {
       status = TunnelStatus.connecting;
       notifyListeners();
-      NativeStatusBridge.startVpn(
-        configJson: configJson,
-        country: target.country,
-        nodeName: target.name,
-        nodeId: target.id,
-        socksPort: settings.socksPort,
-        startedAtMs: DateTime.now().millisecondsSinceEpoch,
-        islandEnabled: true,
-        tunMode: settings.tunMode,
-        disallowedApps: settings.disallowedApps,
-      ).then((res) {
-        if (res.startsWith('error:')) {
-          status = TunnelStatus.disconnected;
-          final msg = res.substring(6);
-          lastVpnError = msg;
-          _emitError('xray', 'Не удалось запустить VPN', msg);
-          notifyListeners();
-        }
-      });
+      _startNative(target, configJson);
       return;
     }
 
-    // Demo / Web preview flow
-    if (NativeStatusBridge.isSupported && target.isDemo) {
+    // Only the web preview may simulate a session.
+    if (!kIsWeb) {
+      status = TunnelStatus.disconnected;
       lastVpnError = 'Демо-сервер: добавьте подписку через «+» для реального VPN';
+      notifyListeners();
+      return;
     }
     status = TunnelStatus.connecting;
     notifyListeners();
@@ -871,12 +918,12 @@ class FlozController extends ChangeNotifier {
     if (isCheckingServices) return;
     isCheckingServices = true;
     checksArePreviewSample = false;
-    xrayStatus = await _core.probe();
+    xrayStatus = await _probeCore();
     final proxyPort = xrayStatus.httpUp ? settings.httpPort : null;
 
     for (final r in serviceResults) {
       r.state = ProbeState.checking;
-      r.detail = proxyPort != null ? 'Проверка через Xray...' : 'Прямая проверка...';
+      r.detail = xrayStatus.isReady ? 'Проверка через Xray...' : 'Прямая проверка...';
       r.isDemo = false;
     }
     notifyListeners();
@@ -1031,6 +1078,9 @@ class FlozController extends ChangeNotifier {
   }
 
   void deleteServer(String id) {
+    if (activeServer?.id == id && status != TunnelStatus.disconnected) {
+      _stopSession();
+    }
     servers.removeWhere((s) => s.id == id);
     if (activeServerId == id) {
       activeServerId = servers.isEmpty ? null : servers.first.id;
@@ -1046,15 +1096,7 @@ class FlozController extends ChangeNotifier {
   /// Removes all servers (and stops the active tunnel if running).
   Future<void> clearAllServers() async {
     if (status != TunnelStatus.disconnected) {
-      _sessionTimer?.cancel();
-      _connectTimer?.cancel();
-      _restartTimer?.cancel();
-      sessionDuration = Duration.zero;
-      sessionDurationNotifier.value = Duration.zero;
-      status = TunnelStatus.disconnected;
-      if (NativeStatusBridge.isSupported) {
-        NativeStatusBridge.stopVpn();
-      }
+      _stopSession();
     }
     servers.clear();
     subscriptions.clear();
@@ -1094,15 +1136,7 @@ class FlozController extends ChangeNotifier {
     }
     if (activeRemoved || servers.isEmpty || !servers.any((s) => s.id == activeServerId)) {
       if (status != TunnelStatus.disconnected) {
-        _sessionTimer?.cancel();
-        _connectTimer?.cancel();
-        _restartTimer?.cancel();
-        sessionDuration = Duration.zero;
-        sessionDurationNotifier.value = Duration.zero;
-        status = TunnelStatus.disconnected;
-        if (NativeStatusBridge.isSupported) {
-          NativeStatusBridge.stopVpn();
-        }
+        _stopSession();
       }
       activeServerId = servers.isEmpty ? null : servers.first.id;
       lastVpnError = null;
@@ -1258,11 +1292,11 @@ class FlozController extends ChangeNotifier {
   }
 
   Future<void> resetDemoData() async {
-    _sessionTimer?.cancel();
-    _connectTimer?.cancel();
+    _stopSession();
     _persistTimer?.cancel();
-    status = TunnelStatus.disconnected;
-    sessionDuration = Duration.zero;
+    selectedSubscriptionId = null;
+    cachedXrayJson = null;
+    _lastPingAt = null;
     routingMode = RoutingMode.rule;
     settings = FlozSettings();
     lastVpnError = null;
@@ -1286,6 +1320,7 @@ class FlozController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _request++;
     _sessionTimer?.cancel();
     _connectTimer?.cancel();
     _restartTimer?.cancel();

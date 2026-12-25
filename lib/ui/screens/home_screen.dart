@@ -333,15 +333,17 @@ class HomeScreen extends StatelessWidget {
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 200),
               child: Text(
-                ctrl.lastVpnError != null
-                    ? 'Не удалось подключиться — проверьте детали'
-                    : isOn
-                        ? 'Нажмите, чтобы отключить'
-                        : isBusy
-                            ? 'Подбираем быстрый маршрут...'
-                            : (ctrl.settings.autoPickFastest
-                                ? 'Быстрое подключение к лучшему серверу'
-                                : 'Нажмите, чтобы включить защиту'),
+                !ctrl.canAttemptConnection
+                    ? 'В этой сборке VPN недоступен. Трафик не защищён.'
+                    : ctrl.lastVpnError != null
+                        ? 'Не удалось подключиться — проверьте детали'
+                        : isOn
+                            ? 'Нажмите, чтобы отключить'
+                            : isBusy
+                                ? 'Подбираем быстрый маршрут...'
+                                : (ctrl.settings.autoPickFastest
+                                    ? 'Быстрое подключение к лучшему серверу'
+                                    : 'Нажмите, чтобы включить защиту'),
                 key: ValueKey('${isOn}_${isBusy}_${ctrl.lastVpnError != null}'),
                 textAlign: TextAlign.center,
                 maxLines: 2,
@@ -368,14 +370,18 @@ class HomeScreen extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                 child: Row(
                   children: [
-                    _QuickChip(label: 'YouTube', color: _dotColor('youtube')),
-                    const SizedBox(width: 9),
-                    _QuickChip(label: 'TG', color: _dotColor('telegram')),
-                    const SizedBox(width: 9),
-                    _QuickChip(label: 'Discord', color: _dotColor('discord')),
-                    const SizedBox(width: 9),
-                    _QuickChip(label: 'GPT', color: _dotColor('chatgpt')),
-                    const Spacer(),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 9,
+                        runSpacing: 6,
+                        children: [
+                          _QuickChip(label: 'YouTube', color: _dotColor('youtube')),
+                          _QuickChip(label: 'TG', color: _dotColor('telegram')),
+                          _QuickChip(label: 'Discord', color: _dotColor('discord')),
+                          _QuickChip(label: 'GPT', color: _dotColor('chatgpt')),
+                        ],
+                      ),
+                    ),
                     const Text(
                       'Тест',
                       style: TextStyle(

@@ -41,6 +41,7 @@ Future<ServiceCheckResult> checkServiceImpl(
   Duration timeout = const Duration(seconds: 5),
 }) async {
   final viaProxy = httpProxyPort != null;
+  final route = viaProxy ? ' (Xray)' : Platform.isIOS ? '' : ' (напрямую)';
   final sw = Stopwatch()..start();
   HttpClient? client;
   try {
@@ -79,8 +80,8 @@ Future<ServiceCheckResult> checkServiceImpl(
         latencyMs: ms,
         statusCode: code,
         detail: slow
-            ? '$code · медленно${viaProxy ? " (Xray)" : " (напрямую)"}'
-            : '$code · работает${viaProxy ? " (Xray)" : " (напрямую)"}',
+            ? '$code · медленно$route'
+            : '$code · работает$route',
         viaProxy: viaProxy,
       );
     }

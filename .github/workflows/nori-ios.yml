@@ -1,0 +1,45 @@
+name: Nori unsigned iPhone
+on:
+  push:
+    branches: [fix/ios-preparation]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        run: |
+          git clone --quiet --depth 1 --branch 3.50.4 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          xcodebuild -version
+      - name: Compile Flutter and the VPN extension
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build ios --release --no-codesign --no-pub
+      - name: Package locally on the runner and encrypt before upload
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          ext="$app/PlugIns/NoriPacketTunnel.appex"
+          test -s "$app/Runner"
+          test -s "$ext/NoriPacketTunnel"
+          test -s "$ext/geoip.dat"
+          test -s "$ext/geosite.dat"
+          mkdir "$RUNNER_TEMP/Payload"
+          mv "$app" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry Nori.ipa Payload)
+          shasum -a 256 "$RUNNER_TEMP/Nori.ipa"
+          /opt/homebrew/opt/openssl@3/bin/openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/Nori.ipa" -out "$RUNNER_TEMP/Nori.cms" .github/nori-recipient.pem
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nori-encrypted
+          path: ${{ runner.temp }}/Nori.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
