@@ -15,8 +15,8 @@ import '../widgets/floz_logo.dart';
 import '../widgets/ios_group.dart';
 import '../widgets/nori_crypto_sheet.dart';
 import 'desktop_chrome.dart';
-import 'desktop_dialogs.dart';
 import 'desktop_connections_view.dart';
+import 'desktop_dialogs.dart';
 import 'desktop_home_view.dart';
 import 'desktop_locations_view.dart';
 import 'desktop_settings_view.dart';
@@ -27,6 +27,7 @@ class NoriDesktopShell extends StatefulWidget {
     super.key,
     required this.ctrl,
     this.initialIndex = 0,
+    this.initialSidebarCollapsed = false,
     this.enableNativeWindow = true,
     this.initialDeepLink,
     this.previewConnections,
@@ -34,6 +35,7 @@ class NoriDesktopShell extends StatefulWidget {
 
   final FlozController ctrl;
   final int initialIndex;
+  final bool initialSidebarCollapsed;
   final bool enableNativeWindow;
   final String? initialDeepLink;
   final MihomoConnectionsSnapshot? previewConnections;
@@ -45,6 +47,9 @@ class NoriDesktopShell extends StatefulWidget {
 class _NoriDesktopShellState extends State<NoriDesktopShell>
     with WindowListener, TrayListener {
   late int _tab = widget.initialIndex;
+  late bool _sidebarCollapsed = widget.initialSidebarCollapsed;
+
+  static const _appleCurve = Cubic(0.22, 1.0, 0.36, 1.0);
 
   static const _tabs = [
     (Icons.space_dashboard_rounded, 'Обзор'),
@@ -112,10 +117,38 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
     } catch (_) {}
   }
 
+  Future<void> _smoothHideToTray() async {
+    try {
+      for (final op in const [0.82, 0.55, 0.25, 0.0]) {
+        await windowManager.setOpacity(op);
+        await Future<void>.delayed(const Duration(milliseconds: 18));
+      }
+      await windowManager.hide();
+      await windowManager.setOpacity(1.0);
+    } catch (_) {
+      await windowManager.hide();
+    }
+  }
+
+  Future<void> _smoothShowFromTray() async {
+    try {
+      await windowManager.setOpacity(0.0);
+      await windowManager.show();
+      await windowManager.focus();
+      for (final op in const [0.30, 0.65, 0.90, 1.0]) {
+        await windowManager.setOpacity(op);
+        await Future<void>.delayed(const Duration(milliseconds: 18));
+      }
+    } catch (_) {
+      await windowManager.show();
+      await windowManager.focus();
+    }
+  }
+
   @override
   void onWindowClose() async {
     if (widget.ctrl.settings.minimizeToTray) {
-      await windowManager.hide();
+      await _smoothHideToTray();
     } else {
       await _quitCleanly();
     }
@@ -127,8 +160,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
     if (vis) {
       await windowManager.focus();
     } else {
-      await windowManager.show();
-      await windowManager.focus();
+      await _smoothShowFromTray();
     }
   }
 
@@ -147,8 +179,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
         await widget.ctrl.setDesktopSystemProxy(!widget.ctrl.settings.systemProxyEnabled);
         break;
       case 'show':
-        await windowManager.show();
-        await windowManager.focus();
+        await _smoothShowFromTray();
         break;
       case 'quit':
         await _quitCleanly();
@@ -195,9 +226,12 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
           DesktopAmbientCanvas(connected: connected),
           Row(
             children: [
-              // LEFT TRANSLUCENT MACOS SIDEBAR
-              Container(
-                width: 224,
+              // LEFT TRANSLUCENT COLLAPSIBLE MACOS SIDEBAR (224px <-> 74px)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 280),
+                curve: _appleCurve,
+                width: _sidebarCollapsed ? 78 : 224,
+                clipBehavior: Clip.hardEdge,
                 decoration: const BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
@@ -209,66 +243,99 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                   ),
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: _sidebarCollapsed
+                      ? CrossAxisAlignment.center
+                      : CrossAxisAlignment.start,
                   children: [
-                    // macOS Traffic Lights + draggable top header
+                    // macOS Traffic Lights + Collapse Toggle + Brand
                     dragWrap(
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 16, 16, 12),
+                        padding: EdgeInsets.fromLTRB(
+                          _sidebarCollapsed ? 10 : 16,
+                          16,
+                          _sidebarCollapsed ? 10 : 14,
+                          12,
+                        ),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: _sidebarCollapsed
+                              ? CrossAxisAlignment.center
+                              : CrossAxisAlignment.start,
                           children: [
-                            MacTrafficLights(
-                              onClose: () async {
-                                if (widget.enableNativeWindow &&
-                                    WindowsSystemProxy.isWindowsDesktop) {
-                                  await windowManager.close();
-                                }
-                              },
-                              onMinimize: () async {
-                                if (widget.enableNativeWindow &&
-                                    WindowsSystemProxy.isWindowsDesktop) {
-                                  await windowManager.minimize();
-                                }
-                              },
-                              onMaximize: () async {
-                                if (widget.enableNativeWindow &&
-                                    WindowsSystemProxy.isWindowsDesktop) {
-                                  if (await windowManager.isMaximized()) {
-                                    await windowManager.unmaximize();
-                                  } else {
-                                    await windowManager.maximize();
-                                  }
-                                }
-                              },
-                            ),
-                            const SizedBox(height: 18),
                             Row(
+                              mainAxisAlignment: _sidebarCollapsed
+                                  ? MainAxisAlignment.center
+                                  : MainAxisAlignment.spaceBetween,
                               children: [
-                                const FlozWordmark(fontSize: 21),
-                                const Spacer(),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(99),
-                                    color: FlozColors.mint.withValues(alpha: 0.14),
-                                    border: Border.all(
-                                      color: FlozColors.mint.withValues(alpha: 0.34),
-                                      width: 0.7,
-                                    ),
-                                  ),
-                                  child: const Text(
-                                    'PC',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: FlozColors.mintSoft,
-                                      letterSpacing: 0.5,
-                                    ),
-                                  ),
+                                MacTrafficLights(
+                                  onClose: () async {
+                                    if (widget.enableNativeWindow &&
+                                        WindowsSystemProxy.isWindowsDesktop) {
+                                      await windowManager.close();
+                                    }
+                                  },
+                                  onMinimize: () async {
+                                    if (widget.enableNativeWindow &&
+                                        WindowsSystemProxy.isWindowsDesktop) {
+                                      await windowManager.minimize();
+                                    }
+                                  },
+                                  onMaximize: () async {
+                                    if (widget.enableNativeWindow &&
+                                        WindowsSystemProxy.isWindowsDesktop) {
+                                      if (await windowManager.isMaximized()) {
+                                        await windowManager.unmaximize();
+                                      } else {
+                                        await windowManager.maximize();
+                                      }
+                                    }
+                                  },
                                 ),
+                                if (!_sidebarCollapsed)
+                                  _SidebarToggleBtn(
+                                    collapsed: false,
+                                    onTap: () => setState(() => _sidebarCollapsed = true),
+                                  ),
                               ],
                             ),
+                            const SizedBox(height: 16),
+                            if (_sidebarCollapsed)
+                              Column(
+                                children: [
+                                  const FlozLogoMark(size: 26, withGlow: true),
+                                  const SizedBox(height: 10),
+                                  _SidebarToggleBtn(
+                                    collapsed: true,
+                                    onTap: () => setState(() => _sidebarCollapsed = false),
+                                  ),
+                                ],
+                              )
+                            else
+                              Row(
+                                children: [
+                                  const FlozWordmark(fontSize: 21),
+                                  const Spacer(),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(99),
+                                      color: FlozColors.mint.withValues(alpha: 0.14),
+                                      border: Border.all(
+                                        color: FlozColors.mint.withValues(alpha: 0.34),
+                                        width: 0.7,
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'PC',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: FlozColors.mintSoft,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                           ],
                         ),
                       ),
@@ -279,7 +346,10 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                     // Sidebar navigation items
                     Expanded(
                       child: ListView.builder(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: _sidebarCollapsed ? 10 : 12,
+                          vertical: 4,
+                        ),
                         itemCount: _tabs.length,
                         itemBuilder: (_, idx) {
                           final (icon, label) = _tabs[idx];
@@ -295,6 +365,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                               label: label,
                               trailing: trailing,
                               active: active,
+                              collapsed: _sidebarCollapsed,
                               onTap: () => setState(() => _tab = idx),
                             ),
                           );
@@ -304,64 +375,93 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
 
                     // Bottom Live Status Pill inside sidebar
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
-                      child: DesktopGlassCard(
-                        borderRadius: 16,
-                        highlighted: connected,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        child: Row(
-                          children: [
-                            if (ctrl.activeServer != null)
-                              CountrySquircle(code: ctrl.activeServer!.country, size: 30)
-                            else
-                              const Icon(Icons.shield_rounded, size: 24, color: FlozColors.mint),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    ctrl.activeServer?.displayName ?? 'Нет профиля',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: FlozColors.ink,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  ValueListenableBuilder<(int down, int up)>(
-                                    valueListenable: ctrl.liveSpeedNotifier,
-                                    builder: (_, sp, _) => Text(
-                                      connected
-                                          ? '↓ ${formatSpeedBps(sp.$1)}'
-                                          : 'Отключено',
-                                      style: TextStyle(
-                                        fontSize: 10.8,
-                                        color: connected
-                                            ? FlozColors.mintMid
-                                            : FlozColors.tertiary,
+                      padding: EdgeInsets.fromLTRB(
+                        _sidebarCollapsed ? 10 : 12,
+                        8,
+                        _sidebarCollapsed ? 10 : 12,
+                        14,
+                      ),
+                      child: _sidebarCollapsed
+                          ? Tooltip(
+                              message: connected
+                                  ? '${ctrl.activeServer?.displayName ?? 'Подключён'} · Нажмите для отключения'
+                                  : 'Нажмите для подключения',
+                              child: GestureDetector(
+                                onTap: ctrl.toggleConnect,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: DesktopGlassCard(
+                                    borderRadius: 15,
+                                    highlighted: connected,
+                                    padding: const EdgeInsets.symmetric(vertical: 10),
+                                    child: Center(
+                                      child: Icon(
+                                        Icons.power_settings_new_rounded,
+                                        size: 20,
+                                        color: connected ? FlozColors.mint : FlozColors.secondary,
                                       ),
                                     ),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : DesktopGlassCard(
+                              borderRadius: 16,
+                              highlighted: connected,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              child: Row(
+                                children: [
+                                  if (ctrl.activeServer != null)
+                                    CountrySquircle(code: ctrl.activeServer!.country, size: 30)
+                                  else
+                                    const Icon(Icons.shield_rounded, size: 24, color: FlozColors.mint),
+                                  const SizedBox(width: 9),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          ctrl.activeServer?.displayName ?? 'Нет профиля',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: FlozColors.ink,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        ValueListenableBuilder<(int down, int up)>(
+                                          valueListenable: ctrl.liveSpeedNotifier,
+                                          builder: (_, sp, _) => Text(
+                                            connected
+                                                ? '↓ ${formatSpeedBps(sp.$1)}'
+                                                : 'Отключено',
+                                            style: TextStyle(
+                                              fontSize: 10.8,
+                                              color: connected
+                                                  ? FlozColors.mintMid
+                                                  : FlozColors.tertiary,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: ctrl.toggleConnect,
+                                    icon: Icon(
+                                      Icons.power_settings_new_rounded,
+                                      size: 18,
+                                      color: connected ? FlozColors.mint : FlozColors.secondary,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                                   ),
                                 ],
                               ),
                             ),
-                            IconButton(
-                              onPressed: ctrl.toggleConnect,
-                              icon: Icon(
-                                Icons.power_settings_new_rounded,
-                                size: 18,
-                                color: connected ? FlozColors.mint : FlozColors.secondary,
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
                   ],
                 ),
@@ -393,7 +493,6 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                               ),
                             ),
                             const Spacer(),
-                            // Apple macOS segmented Routing Mode pill
                             _RoutingModeSegmented(
                               mode: ctrl.routingMode,
                               onChanged: ctrl.setRoutingMode,
@@ -419,10 +518,21 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                       ),
                     ),
 
-                    // Active Tab Body
+                    // Active Tab Body with Apple-smooth spring fade + glide transition
                     Expanded(
                       child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 180),
+                        duration: const Duration(milliseconds: 240),
+                        switchInCurve: _appleCurve,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) {
+                          return FadeTransition(
+                            opacity: anim,
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.988, end: 1.0).animate(anim),
+                              child: child,
+                            ),
+                          );
+                        },
                         child: KeyedSubtree(
                           key: ValueKey(_tab),
                           child: _buildBody(),
@@ -483,11 +593,60 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
   }
 }
 
+class _SidebarToggleBtn extends StatefulWidget {
+  const _SidebarToggleBtn({required this.collapsed, required this.onTap});
+
+  final bool collapsed;
+  final VoidCallback onTap;
+
+  @override
+  State<_SidebarToggleBtn> createState() => _SidebarToggleBtnState();
+}
+
+class _SidebarToggleBtnState extends State<_SidebarToggleBtn> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.collapsed ? 'Развернуть панель' : 'Свернуть панель',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: 28,
+            height: 26,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: _hover ? const Color(0x1EFFFFFF) : const Color(0x0EFFFFFF),
+              border: Border.all(
+                color: _hover ? const Color(0x32FFFFFF) : const Color(0x18FFFFFF),
+                width: 0.75,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              widget.collapsed ? Icons.dock_rounded : Icons.view_sidebar_outlined,
+              size: 15,
+              color: _hover ? FlozColors.ink : FlozColors.secondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SidebarNavItem extends StatefulWidget {
   const _SidebarNavItem({
     required this.icon,
     required this.label,
     required this.active,
+    required this.collapsed,
     required this.onTap,
     this.trailing,
   });
@@ -495,6 +654,7 @@ class _SidebarNavItem extends StatefulWidget {
   final IconData icon;
   final String label;
   final bool active;
+  final bool collapsed;
   final VoidCallback onTap;
   final String? trailing;
 
@@ -507,15 +667,19 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
+    final pill = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9.5),
+          duration: const Duration(milliseconds: 160),
+          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.collapsed ? 0 : 12,
+            vertical: 9.5,
+          ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(11),
             gradient: widget.active
@@ -535,47 +699,58 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
               width: 0.85,
             ),
           ),
-          child: Row(
-            children: [
-              Icon(
-                widget.icon,
-                size: 17.5,
-                color: widget.active ? FlozColors.mint : FlozColors.secondary,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  widget.label,
-                  style: TextStyle(
-                    fontSize: 13.4,
-                    fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
-                    color: widget.active ? FlozColors.ink : FlozColors.secondary,
+          child: widget.collapsed
+              ? Center(
+                  child: Icon(
+                    widget.icon,
+                    size: 19,
+                    color: widget.active ? FlozColors.mint : FlozColors.secondary,
                   ),
-                ),
-              ),
-              if (widget.trailing != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(99),
-                    color: widget.active
-                        ? FlozColors.mint.withValues(alpha: 0.24)
-                        : const Color(0x14FFFFFF),
-                  ),
-                  child: Text(
-                    widget.trailing!,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: widget.active ? FlozColors.mintSoft : FlozColors.tertiary,
+                )
+              : Row(
+                  children: [
+                    Icon(
+                      widget.icon,
+                      size: 17.5,
+                      color: widget.active ? FlozColors.mint : FlozColors.secondary,
                     ),
-                  ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.clip,
+                        style: TextStyle(
+                          fontSize: 13.4,
+                          fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                          color: widget.active ? FlozColors.ink : FlozColors.secondary,
+                        ),
+                      ),
+                    ),
+                    if (widget.trailing != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(99),
+                          color: widget.active
+                              ? FlozColors.mint.withValues(alpha: 0.24)
+                              : const Color(0x14FFFFFF),
+                        ),
+                        child: Text(
+                          widget.trailing!,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: widget.active ? FlozColors.mintSoft : FlozColors.tertiary,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-            ],
-          ),
         ),
       ),
     );
+    return widget.collapsed ? Tooltip(message: widget.label, child: pill) : pill;
   }
 }
 
@@ -606,7 +781,8 @@ class _RoutingModeSegmented extends StatelessWidget {
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: const Duration(milliseconds: 160),
+                curve: const Cubic(0.22, 1.0, 0.36, 1.0),
                 padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(99),

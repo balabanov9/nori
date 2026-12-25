@@ -281,5 +281,28 @@ proxies:
         matchesGoldenFile('goldens/desktop/desktop_06_confirm.png'),
       );
     }
+
+    // 7th screenshot: collapsed macOS sidebar (FlClashX-style compact dock)
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: FlozTheme.dark(),
+        home: NoriDesktopShell(
+          key: const ValueKey('desktop_tab_collapsed'),
+          ctrl: ctrl,
+          initialIndex: 0,
+          initialSidebarCollapsed: true,
+          enableNativeWindow: false,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(NoriDesktopShell), findsOneWidget);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/desktop/desktop_07_collapsed.png'),
+      );
+    }
   });
 }
