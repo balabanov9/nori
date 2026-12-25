@@ -39,6 +39,10 @@ dependencies:
   flutter_secure_storage: ^10.0.0
   http: ^1.7.0
   shared_preferences: ^2.5.6
+  window_manager: ^0.5.1
+  tray_manager: ^0.5.2
+  yaml: ^3.1.4
+  path_provider: ^2.1.7
 
 dev_dependencies:
   flutter_test:
@@ -63,6 +67,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/logo.png
+    - assets/images/app_icon.ico
 
   # To add assets to your application, add an assets section here,
   # in this "flutter" section. Each entry in this list should have a

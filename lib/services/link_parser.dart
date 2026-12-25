@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../models/floz_models.dart';
 import 'country_detector.dart';
+import 'clash_yaml_parser.dart';
 import 'xray_config.dart';
 
 class LinkParser {
@@ -30,12 +31,18 @@ class LinkParser {
     if (XrayJsonParser.looksLikeXrayJson(body)) {
       return XrayJsonParser.parse(body, group: group);
     }
+    if (ClashYamlParser.looksLikeClashYaml(body)) {
+      return ClashYamlParser.parse(body, group: group);
+    }
 
     if (!body.contains('://')) {
       try {
         final decoded = _decodeBase64Loose(body);
         if (XrayJsonParser.looksLikeXrayJson(decoded)) {
           return XrayJsonParser.parse(decoded, group: group);
+        }
+        if (ClashYamlParser.looksLikeClashYaml(decoded)) {
+          return ClashYamlParser.parse(decoded, group: group);
         }
         if (decoded.contains('://')) {
           body = decoded;

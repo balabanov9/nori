@@ -1,0 +1,118 @@
+name: Nori Windows Desktop (.exe + .zip)
+
+on:
+  push:
+    branches: [desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Flutter 3.50.4
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch 3.50.4 https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
+
+      - name: Fetch dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze & Test
+        env:
+          NORI_CRYPT2_KEY: ${{ secrets.NORI_CRYPT2_KEY }}
+        shell: pwsh
+        run: |
+          flutter analyze --no-fatal-infos
+          $keyFile = Join-Path $env:RUNNER_TEMP "nori.json"
+          @{ NORI_CRYPT2_KEY = $env:NORI_CRYPT2_KEY } | ConvertTo-Json -Compress | Set-Content -Path $keyFile -Encoding utf8
+          try {
+            flutter test test/desktop_ui_test.dart --dart-define-from-file="$keyFile"
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $keyFile
+          }
+
+      - name: Build Windows Release
+        env:
+          NORI_CRYPT2_KEY: ${{ secrets.NORI_CRYPT2_KEY }}
+        shell: pwsh
+        run: |
+          if (-not $env:NORI_CRYPT2_KEY) { throw "NORI_CRYPT2_KEY secret is required" }
+          $keyFile = Join-Path $env:RUNNER_TEMP "nori.json"
+          @{ NORI_CRYPT2_KEY = $env:NORI_CRYPT2_KEY } | ConvertTo-Json -Compress | Set-Content -Path $keyFile -Encoding utf8
+          try {
+            flutter build windows --release --dart-define-from-file="$keyFile"
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $keyFile
+          }
+
+      - name: Bundle Mihomo core, WinTUN, and GeoData
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $coreDir = "build\windows\x64\runner\Release\core"
+          New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
+
+          # 1. Latest Mihomo Windows amd64-compatible binary
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" -Headers @{ "User-Agent" = "Nori-CI" }
+          $asset = $rel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-compatible-v.*\.zip$' } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-v.*\.zip$' } | Select-Object -First 1
+          }
+          Write-Host "Downloading Mihomo: $($asset.name)"
+          $mihomoZip = Join-Path $env:RUNNER_TEMP "mihomo.zip"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $mihomoZip
+          $mihomoTmp = Join-Path $env:RUNNER_TEMP "mihomo_ext"
+          Expand-Archive -Path $mihomoZip -DestinationPath $mihomoTmp -Force
+          $exe = Get-ChildItem -Path $mihomoTmp -Filter "*.exe" -Recurse | Select-Object -First 1
+          Copy-Item $exe.FullName (Join-Path $coreDir "mihomo.exe")
+
+          # 2. Official WinTUN 0.14.1 amd64 DLL for TUN mode
+          $wtZip = Join-Path $env:RUNNER_TEMP "wintun.zip"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $wtZip
+          $wtTmp = Join-Path $env:RUNNER_TEMP "wintun_ext"
+          Expand-Archive -Path $wtZip -DestinationPath $wtTmp -Force
+          Copy-Item (Join-Path $wtTmp "wintun\bin\amd64\wintun.dll") (Join-Path $coreDir "wintun.dll")
+
+          # 3. Official MetaCubeX GeoIP, GeoSite, Country MMDB
+          Invoke-WebRequest -Uri "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat" -OutFile (Join-Path $coreDir "geoip.dat")
+          Invoke-WebRequest -Uri "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat" -OutFile (Join-Path $coreDir "geosite.dat")
+          Invoke-WebRequest -Uri "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb" -OutFile (Join-Path $coreDir "country.mmdb")
+
+          Get-ChildItem $coreDir | Format-Table Name, Length
+
+      - name: Package Portable ZIP and Inno Setup EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "build\windows\installer" | Out-Null
+
+          # Portable ZIP
+          $zipPath = "build\windows\installer\Nori-Desktop-Windows-x64-Portable.zip"
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          # Inno Setup Installer (.exe)
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "windows\packaging\nori_setup.iss"
+
+          Get-ChildItem "build\windows\installer" | Format-Table Name, Length
+          Get-FileHash "build\windows\installer\*" -Algorithm SHA256 | Format-Table Hash, Path
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nori-windows-x64
+          path: build/windows/installer/*
+          retention-days: 14
+          if-no-files-found: error

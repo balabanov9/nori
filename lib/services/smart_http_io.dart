@@ -5,6 +5,21 @@ import 'package:http/http.dart' as http;
 
 import 'native_status_bridge.dart';
 
+
+Future<bool> _isLocalProxyListening(int port) async {
+  try {
+    final s = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      port,
+      timeout: const Duration(milliseconds: 120),
+    );
+    s.destroy();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 class SmartHttpResponse {
   const SmartHttpResponse({
     required this.statusCode,
@@ -67,7 +82,7 @@ Future<SmartHttpResponse> smartGetResponseImpl(
   Duration timeout = const Duration(seconds: 12),
   int httpProxyPort = 10809,
 }) async {
-  final vpnOn = NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning();
+  final vpnOn = (NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning()) || (Platform.isWindows && await _isLocalProxyListening(httpProxyPort));
   if (vpnOn) {
     final proxyTimeout = timeout > const Duration(seconds: 9)
         ? const Duration(seconds: 9)
@@ -118,7 +133,7 @@ Future<SmartHttpResponse> smartPostResponseImpl(
   Duration timeout = const Duration(seconds: 7),
   int httpProxyPort = 10809,
 }) async {
-  final vpnOn = NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning();
+  final vpnOn = (NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning()) || (Platform.isWindows && await _isLocalProxyListening(httpProxyPort));
   if (vpnOn) {
     final proxyTimeout = timeout > const Duration(seconds: 8)
         ? const Duration(seconds: 8)
