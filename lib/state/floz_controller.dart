@@ -821,8 +821,14 @@ class FlozController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final node = activeServer;
+    var node = activeServer;
     if (node == null) return;
+    final scoped = visibleServers;
+    if (scoped.isNotEmpty && !scoped.any((s) => s.id == node!.id)) {
+      node = scoped.first;
+      activeServerId = node.id;
+      _rebuildCachedConfig();
+    }
 
     if (!canAttemptConnection || (!kIsWeb && node.isDemo)) {
       lastVpnError = !canAttemptConnection

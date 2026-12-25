@@ -234,9 +234,9 @@ class NativeStatusBridge {
     } catch (_) {}
   }
 
-  /// Returns device OS, OS version, model, and ANDROID_ID for subscription headers.
+  /// Returns device OS, OS version, model, and stable device ID for subscription headers (Android & iOS).
   static Future<Map<String, String>> getSubscriptionDeviceInfo() async {
-    if (!isSupported) return const {};
+    if (!supportsVpn) return const {};
     try {
       final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getSubscriptionDeviceInfo');
       if (raw == null) return const {};
@@ -348,7 +348,7 @@ class NativeStatusBridge {
 
   /// Safe hardware/OS metadata for crash diagnostics (no IMEI, serials, or keys).
   static Future<Map<String, String>> getDeviceInfo() async {
-    if (!isSupported) return const {};
+    if (!supportsVpn) return const {};
     try {
       final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getDeviceInfo');
       if (raw == null) return const {};

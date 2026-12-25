@@ -1,5 +1,6 @@
 import Flutter
 import NetworkExtension
+import UIKit
 
 @MainActor
 final class NoriVPN {
@@ -114,6 +115,24 @@ final class NoriVPN {
                     result("error:Не удалось запустить VPN. Проверьте разрешение iOS и профиль Nori.")
                 }
             }
+        case "getSubscriptionDeviceInfo":
+            let dev = UIDevice.current
+            let machine = Self.hardwareModel()
+            result([
+                "deviceOs": "iOS",
+                "osVersion": dev.systemVersion,
+                "deviceModel": machine.isEmpty ? dev.model : machine,
+                "androidId": dev.identifierForVendor?.uuidString ?? ""
+            ])
+        case "getDeviceInfo":
+            let dev = UIDevice.current
+            result([
+                "platform": "iOS",
+                "manufacturer": "Apple",
+                "model": Self.hardwareModel(),
+                "osVersion": "iOS \(dev.systemVersion)",
+                "vpnRunning": String(manager?.connection.status == .connected)
+            ])
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -153,6 +172,16 @@ final class NoriVPN {
             requested = false
         }
         channel.invokeMethod("onVpnStateChanged", arguments: state)
+    }
+
+    private static func hardwareModel() -> String {
+        var sys = utsname()
+        uname(&sys)
+        return withUnsafePointer(to: &sys.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+                String(cString: $0)
+            }
+        }
     }
 
     private enum Failure: Error { case config, timeout }

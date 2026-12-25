@@ -1,7 +1,8 @@
-name: Nori unsigned iPhone
+name: Nori iOS Release (.ipa)
 on:
   push:
-    branches: [fix/ios-preparation]
+    branches: [main, fix/ios-preparation]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -24,7 +25,7 @@ jobs:
         run: |
           flutter pub get --enforce-lockfile
           flutter build ios --release --no-codesign --no-pub
-      - name: Package locally on the runner and encrypt before upload
+      - name: Package unsigned release IPA
         run: |
           set -euo pipefail
           app=build/ios/iphoneos/Runner.app
@@ -33,15 +34,15 @@ jobs:
           test -s "$ext/NoriPacketTunnel"
           test -s "$ext/geoip.dat"
           test -s "$ext/geosite.dat"
-          mkdir "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
           mv "$app" "$RUNNER_TEMP/Payload/"
-          (cd "$RUNNER_TEMP" && zip -qry Nori.ipa Payload)
-          shasum -a 256 "$RUNNER_TEMP/Nori.ipa"
-          /opt/homebrew/opt/openssl@3/bin/openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/Nori.ipa" -out "$RUNNER_TEMP/Nori.cms" .github/nori-recipient.pem
+          (cd "$RUNNER_TEMP" && zip -qry Nori-unsigned.ipa Payload)
+          ls -lh "$RUNNER_TEMP/Nori-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/Nori-unsigned.ipa"
       - uses: actions/upload-artifact@v6
         with:
-          name: nori-encrypted
-          path: ${{ runner.temp }}/Nori.cms
-          retention-days: 1
+          name: nori-ios-unsigned-ipa
+          path: ${{ runner.temp }}/Nori-unsigned.ipa
+          retention-days: 14
           compression-level: 0
           if-no-files-found: error

@@ -142,6 +142,33 @@ flutter build apk --release --target-platform=android-arm64 --build-name=1.0.0 -
 
 ---
 
+
+---
+
+## 🍎 Версия для iOS (iPhone / iPad)
+
+**Nori** поддерживает системный VPN на **iOS 15+** через нативное расширение **`NEPacketTunnelProvider`** (`ios/NoriPacketTunnel`) и ядро **MXray (`LibXray`)** с встроенными `geoip.dat` и `geosite.dat`.
+
+### Как установить на iPhone
+1. Скачайте свежий **`Nori-unsigned.ipa`** из [GitHub Releases](https://github.com/balabanov9/nori/releases) или из артефактов вкладки **Actions → Nori iOS Release (.ipa)**.
+2. Подпишите `.ipa` одним из способов:
+   - **Личный P12-сертификат + `.mobileprovision` по UDID** (через **Feather**, **ESign**, **Sideloadly** или `zsign`) — обязательно убедитесь, что в профиль включены права **`NetworkExtension` (`packet-tunnel-provider`)** для `org.nori.app` и `org.nori.app.PacketTunnel`.
+   - **TestFlight / Xcode** (аккаунт Apple Developer Program) — откройте `ios/Runner.xcworkspace`, настройте **Signing & Capabilities** для целей `Runner` (`org.nori.app`) и `NoriPacketTunnel` (`org.nori.app.PacketTunnel`), включив **Network Extensions → Packet Tunnel**.
+   - **TrollStore** (на iOS 14.0–16.6.1 / 17.0) — устанавливается напрямую без подписи.
+3. При первом подключении подтвердите системный запрос iOS на добавление профиля VPN **Nori**.
+
+### Сборка iOS из исходников
+- **Через GitHub Actions (без Mac)**: форкните репозиторий и запустите workflow **Actions → Nori iOS Release (.ipa)** (`macos-15`, Xcode 26.3, Flutter 3.50.4) — артефакт `Nori-unsigned.ipa` соберётся автоматически за ~9 минут.
+- **Локально на Mac**:
+  ```bash
+  flutter pub get --enforce-lockfile
+  flutter test test/session_test.dart
+  flutter build ios --release --no-codesign
+  ```
+Подробный чек-лист сборки и приёмки на iPhone смотрите в [`BUILD_GUIDE.md`](BUILD_GUIDE.md).
+
+---
+
 ## Лицензия
 
 Проект распространяется под лицензией [**MIT**](LICENSE) · © 2026 Nori Contributors.
