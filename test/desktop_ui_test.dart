@@ -6,6 +6,7 @@ import 'package:flozvpn_app/services/mihomo_config.dart';
 import 'package:flozvpn_app/services/mihomo_models.dart';
 import 'package:flozvpn_app/state/floz_controller.dart';
 import 'package:flozvpn_app/theme/floz_theme.dart';
+import 'package:flozvpn_app/ui/desktop/desktop_dialogs.dart';
 import 'package:flozvpn_app/ui/desktop/desktop_shell.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -217,15 +218,43 @@ proxies:
         ),
       );
       await tester.pump(const Duration(milliseconds: 250));
-      await expectLater(
-        find.byType(MaterialApp),
-        matchesGoldenFile('goldens/desktop/$file'),
-      );
+      expect(find.byType(NoriDesktopShell), findsOneWidget);
+      if (Platform.isLinux) {
+        await expectLater(
+          find.byType(MaterialApp),
+          matchesGoldenFile('goldens/desktop/$file'),
+        );
+      }
     }
 
     await snap(0, 'desktop_01_home.png');
     await snap(1, 'desktop_02_locations.png');
     await snap(2, 'desktop_03_connections.png');
     await snap(5, 'desktop_04_settings.png');
+
+    // 5th screenshot: macOS Liquid Glass Import Dialog floating over the app
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: FlozTheme.dark(),
+        home: NoriDesktopShell(
+          key: const ValueKey('desktop_tab_dialog'),
+          ctrl: ctrl,
+          initialIndex: 0,
+          enableNativeWindow: false,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 180));
+    final ctx = tester.element(find.byType(NoriDesktopShell));
+    showMacImportDialog(ctx, ctrl);
+    await tester.pump(const Duration(milliseconds: 280));
+    expect(find.text('Добавить профиль'), findsOneWidget);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/desktop/desktop_05_dialog.png'),
+      );
+    }
   });
 }

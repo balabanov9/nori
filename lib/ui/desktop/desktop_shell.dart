@@ -6,7 +6,6 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../models/floz_models.dart';
 import '../../services/mihomo_models.dart';
-import '../../services/nori_crypto_link.dart';
 import '../../services/windows_system_proxy.dart';
 import '../../state/floz_controller.dart';
 import '../../theme/floz_theme.dart';
@@ -16,6 +15,7 @@ import '../widgets/floz_logo.dart';
 import '../widgets/ios_group.dart';
 import '../widgets/nori_crypto_sheet.dart';
 import 'desktop_chrome.dart';
+import 'desktop_dialogs.dart';
 import 'desktop_connections_view.dart';
 import 'desktop_home_view.dart';
 import 'desktop_locations_view.dart';
@@ -175,134 +175,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
     super.dispose();
   }
 
-  Future<void> _openImportDialog() async {
-    final textCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    bool busy = false;
-    String? err;
-
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Закрыть',
-      barrierColor: const Color(0xA803060C),
-      pageBuilder: (ctx, _, _) => Center(
-        child: Material(
-          type: MaterialType.transparency,
-          child: StatefulBuilder(
-            builder: (ctx, setDlg) => SizedBox(
-              width: 470,
-              child: DesktopGlassCard(
-                borderRadius: 24,
-                highlighted: true,
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Импорт профиля в Nori',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: FlozColors.ink,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Поддерживаются подписки https://, Clash YAML, ключи vless://, hy2://, trojan://, vmess://, ss:// и защищённые ссылки nori://crypt2/.',
-                      style: TextStyle(fontSize: 12.4, color: FlozColors.secondary, height: 1.38),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: textCtrl,
-                      maxLines: 4,
-                      minLines: 2,
-                      style: const TextStyle(fontSize: 13, color: FlozColors.ink),
-                      decoration: const InputDecoration(
-                        hintText: 'Вставьте ссылку подписки, nori://crypt2/... или ключ',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: nameCtrl,
-                      style: const TextStyle(fontSize: 13, color: FlozColors.ink),
-                      decoration: const InputDecoration(
-                        hintText: 'Название профиля (необязательно)',
-                      ),
-                    ),
-                    if (err != null) ...[
-                      const SizedBox(height: 8),
-                      Text(err!, style: const TextStyle(fontSize: 12, color: FlozColors.coral)),
-                    ],
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                          onPressed: busy ? null : () => Navigator.of(ctx).pop(),
-                          child: const Text('Отмена'),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton.icon(
-                          onPressed: busy
-                              ? null
-                              : () async {
-                                  final raw = textCtrl.text.trim();
-                                  if (raw.isEmpty) {
-                                    setDlg(() => err = 'Вставьте ссылку или ключ');
-                                    return;
-                                  }
-                                  if (NoriCryptoLink.parseDeepLink(raw) != null) {
-                                    Navigator.of(ctx).pop();
-                                    if (mounted) {
-                                      await handleNoriDeepLink(
-                                        context,
-                                        widget.ctrl,
-                                        raw,
-                                        customName: nameCtrl.text.trim(),
-                                      );
-                                    }
-                                    return;
-                                  }
-                                  setDlg(() {
-                                    busy = true;
-                                    err = null;
-                                  });
-                                  final msg = await widget.ctrl.importInput(
-                                    raw,
-                                    customName: nameCtrl.text.trim(),
-                                    allowCustomKeys: true,
-                                  );
-                                  if (ctx.mounted) {
-                                    Navigator.of(ctx).pop();
-                                  }
-                                  if (mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text(msg)),
-                                    );
-                                  }
-                                },
-                          icon: busy
-                              ? const SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.download_rounded, size: 17),
-                          label: const Text('Импортировать'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Future<void> _openImportDialog() => showMacImportDialog(context, widget.ctrl);
 
   @override
   Widget build(BuildContext context) {

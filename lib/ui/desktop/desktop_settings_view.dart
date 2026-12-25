@@ -9,6 +9,7 @@ import '../../theme/floz_theme.dart';
 import '../widgets/about_sheet.dart';
 import '../widgets/nori_crypto_sheet.dart';
 import 'desktop_chrome.dart';
+import 'desktop_dialogs.dart';
 
 class DesktopSettingsView extends StatefulWidget {
   const DesktopSettingsView({super.key, required this.ctrl});
@@ -74,11 +75,14 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                         (v) async {
                           final r = await ctrl.setDesktopTunMode(v);
                           if (r == 'needs_admin' && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Нажмите «Запустить от администратора» ниже'),
-                              ),
+                            final ok = await showMacConfirmDialog(
+                              context,
+                              icon: Icons.admin_panel_settings_rounded,
+                              title: 'Нужны права администратора',
+                              message: 'Режим TUN (WinTUN) создаёт виртуальный сетевой адаптер Windows. Перезапустить Nori с правами администратора?',
+                              confirmLabel: 'Перезапустить',
                             );
+                            if (ok) await WindowsSystemProxy.relaunchAsAdmin();
                           }
                         },
                       ),

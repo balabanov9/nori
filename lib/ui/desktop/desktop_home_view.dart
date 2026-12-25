@@ -8,6 +8,7 @@ import '../../theme/floz_theme.dart';
 import '../widgets/connect_orb.dart';
 import '../widgets/ios_group.dart';
 import 'desktop_chrome.dart';
+import 'desktop_dialogs.dart';
 
 class DesktopHomeView extends StatelessWidget {
   const DesktopHomeView({
@@ -580,15 +581,14 @@ class DesktopHomeView extends StatelessWidget {
             onChanged: (v) async {
               final res = await ctrl.setDesktopTunMode(v);
               if (res == 'needs_admin' && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: const Text('Для режима TUN перезапустите Nori от имени администратора'),
-                    action: SnackBarAction(
-                      label: 'Перезапустить',
-                      onPressed: () => WindowsSystemProxy.relaunchAsAdmin(),
-                    ),
-                  ),
+                final ok = await showMacConfirmDialog(
+                  context,
+                  icon: Icons.admin_panel_settings_rounded,
+                  title: 'Нужны права администратора',
+                  message: 'Режим TUN (WinTUN) создаёт виртуальный сетевой адаптер Windows. Перезапустить Nori с правами администратора?',
+                  confirmLabel: 'Перезапустить',
                 );
+                if (ok) await WindowsSystemProxy.relaunchAsAdmin();
               }
             },
           ),
