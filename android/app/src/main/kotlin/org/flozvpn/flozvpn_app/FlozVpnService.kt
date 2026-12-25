@@ -1,0 +1,992 @@
+package org.flozvpn.flozvpn_app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Full native Android VPN service powered by embedded XTLS/Xray-core (libxray.so)
+ * and hev-socks5-tunnel (libhev-socks5-tunnel.so).
+ *
+ * Keeps a thread-safe live tunnel snapshot so reopening or un-minimizing the app
+ * always restores the exact VPN state and elapsed timer.
+ */
+class FlozVpnService : VpnService() {
+    companion object {
+        const val CHANNEL_ID = "flozvpn_live_status_v2"
+        const val NOTIF_ID = 7042
+        const val ACTION_START = "org.flozvpn.flozvpn_app.VPN_START"
+        const val ACTION_STOP = "org.flozvpn.flozvpn_app.VPN_STOP"
+        const val ACTION_DISCONNECT_CLICK = "org.flozvpn.flozvpn_app.VPN_DISCONNECT_CLICK"
+        const val ACTION_TOGGLE_ISLAND = "org.flozvpn.flozvpn_app.VPN_TOGGLE_ISLAND"
+        const val ACTION_STATE_BROADCAST = "org.flozvpn.flozvpn_app.VPN_STATE"
+        private const val PREF_NAME = "floz_vpn_live_snapshot"
+
+        @Volatile
+        var running: Boolean = false
+        @Volatile
+        var currentState: String = "disconnected"
+        @Volatile
+        var activeStartedAtMs: Long = 0L
+        @Volatile
+        var activeCountry: String = ""
+        @Volatile
+        var activeNodeName: String = ""
+        @Volatile
+        var activeNodeId: String = ""
+        @Volatile
+        var lastError: String? = null
+        @Volatile
+        var liveUpdateStatus: String = "idle"
+
+        fun canUseNativeLiveUpdates(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 36) return false
+            return try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val res = nm.javaClass.getMethod("canPostPromotedNotifications").invoke(nm)
+                res == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun snapshotMap(): Map<String, Any?> = mapOf(
+            "running" to running,
+            "state" to if (running) "connected" else currentState,
+            "startedAtMs" to activeStartedAtMs,
+            "country" to activeCountry,
+            "nodeName" to activeNodeName,
+            "nodeId" to activeNodeId,
+            "error" to lastError,
+        )
+
+        private fun persistSnapshot(context: Context) {
+            try {
+                context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean("running", running)
+                    .putString("state", currentState)
+                    .putLong("startedAtMs", activeStartedAtMs)
+                    .putString("country", activeCountry)
+                    .putString("nodeName", activeNodeName)
+                    .putString("nodeId", activeNodeId)
+                    .putString("error", lastError)
+                    .apply()
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun clearSnapshot(context: Context) {
+            try {
+                context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+            } catch (_: Exception) {
+            }
+        }
+
+        fun start(
+            context: Context,
+            configJson: String,
+            country: String,
+            nodeName: String,
+            nodeId: String,
+            socksPort: Int,
+            mtu: Int,
+            startedAtMs: Long,
+            islandEnabled: Boolean,
+            tunMode: Boolean = true,
+            disallowedApps: String = "",
+        ) {
+            val intent = Intent(context, FlozVpnService::class.java).apply {
+                action = ACTION_START
+                putExtra("configJson", configJson)
+                putExtra("country", country)
+                putExtra("nodeName", nodeName)
+                putExtra("nodeId", nodeId)
+                putExtra("socksPort", socksPort)
+                putExtra("mtu", mtu)
+                putExtra("startedAtMs", startedAtMs)
+                putExtra("islandEnabled", islandEnabled)
+                putExtra("tunMode", tunMode)
+                putExtra("disallowedApps", disallowedApps)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun setIslandEnabled(context: Context, enabled: Boolean) {
+            val intent = Intent(context, FlozVpnService::class.java).apply {
+                action = ACTION_TOGGLE_ISLAND
+                putExtra("islandEnabled", enabled)
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, FlozVpnService::class.java).apply {
+                action = ACTION_STOP
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopping = AtomicBoolean(false)
+    private val bootGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private var xrayProcess: Process? = null
+    private var tunInterface: ParcelFileDescriptor? = null
+    private var windowManager: WindowManager? = null
+    private var islandView: View? = null
+    private var islandCountryText: TextView? = null
+    private var currentCountry: String = "ON"
+    private var currentNode: String = "Nori"
+    private var currentNodeId: String = ""
+    private var currentStartedAt: Long = System.currentTimeMillis()
+    private var islandEnabled: Boolean = true
+    private var foregroundShown: Boolean = false
+    private var lastConfigJson: String = ""
+    private var lastSocksPort: Int = 10808
+    private var lastMtu: Int = 1500
+    private var lastTunMode: Boolean = true
+    private var lastDisallowedApps: List<String> = emptyList()
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastUnderlyingNet: Network? = null
+    private var networkSwitchReboot: Runnable? = null
+    @Volatile
+    private var lastXrayLog: String = ""
+    @Volatile
+    private var lastXrayError: String = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP, ACTION_DISCONNECT_CLICK -> {
+                shutdownTunnel("disconnected", null)
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_ISLAND -> {
+                islandEnabled = intent.getBooleanExtra("islandEnabled", true)
+                mainHandler.post {
+                    if (running) {
+                        showForeground(currentCountry, currentNode, currentStartedAt, currentNode)
+                        if (islandEnabled) {
+                            showOrUpdateIsland(currentCountry)
+                        } else {
+                            removeIsland()
+                        }
+                    } else {
+                        removeIsland()
+                    }
+                }
+                return START_STICKY
+            }
+
+            ACTION_START -> {
+                stopping.set(false)
+                currentCountry = intent.getStringExtra("country")?.takeIf { it.isNotBlank() } ?: "ON"
+                currentNode = intent.getStringExtra("nodeName")?.takeIf { it.isNotBlank() } ?: "Nori"
+                currentNodeId = intent.getStringExtra("nodeId").orEmpty()
+                currentStartedAt = intent.getLongExtra("startedAtMs", System.currentTimeMillis())
+                islandEnabled = intent.getBooleanExtra("islandEnabled", true)
+                val configJson = intent.getStringExtra("configJson") ?: ""
+                val socksPort = intent.getIntExtra("socksPort", 10808)
+                val mtu = intent.getIntExtra("mtu", 1500)
+
+                activeCountry = currentCountry
+                activeNodeName = currentNode
+                activeNodeId = currentNodeId
+                activeStartedAtMs = currentStartedAt
+                lastError = null
+                currentState = "connecting"
+                persistSnapshot(this)
+
+                showForeground(currentCountry, currentNode, currentStartedAt, "Подключаемся...")
+                emitState("connecting", null)
+
+                val tunMode = intent.getBooleanExtra("tunMode", true)
+                val disallowedRaw = intent.getStringExtra("disallowedApps").orEmpty()
+                val disallowedApps = disallowedRaw
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != packageName }
+                    .distinct()
+
+                lastConfigJson = configJson
+                lastSocksPort = socksPort
+                lastMtu = mtu
+                lastTunMode = tunMode
+                lastDisallowedApps = disallowedApps
+                registerNetworkWatcher()
+
+                val gen = bootGeneration.incrementAndGet()
+                Thread {
+                    bootTunnel(configJson, socksPort, mtu, tunMode, disallowedApps, gen)
+                }.start()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun registerNetworkWatcher() {
+        if (netCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val prev = lastUnderlyingNet
+                    lastUnderlyingNet = network
+                    if (prev != null && prev != network && running && !stopping.get() && lastConfigJson.isNotBlank()) {
+                        // Wi-Fi <-> Mobile handoff: debounce 900ms and cleanly rebind sockets (fixes Happ hang!)
+                        networkSwitchReboot?.let { mainHandler.removeCallbacks(it) }
+                        val task = Runnable {
+                            if (running && !stopping.get() && lastConfigJson.isNotBlank()) {
+                                val gen = bootGeneration.incrementAndGet()
+                                Thread {
+                                    bootTunnel(
+                                        lastConfigJson,
+                                        lastSocksPort,
+                                        lastMtu,
+                                        lastTunMode,
+                                        lastDisallowedApps,
+                                        gen,
+                                    )
+                                }.start()
+                            }
+                        }
+                        networkSwitchReboot = task
+                        mainHandler.postDelayed(task, 900L)
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            netCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterNetworkWatcher() {
+        networkSwitchReboot?.let { mainHandler.removeCallbacks(it) }
+        networkSwitchReboot = null
+        val cb = netCallback ?: return
+        netCallback = null
+        lastUnderlyingNet = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun bootTunnel(
+        configJson: String,
+        socksPort: Int,
+        mtu: Int,
+        tunMode: Boolean,
+        disallowedApps: List<String>,
+        gen: Int,
+    ) {
+        try {
+            stopInternalProcesses()
+            if (stopping.get() || gen != bootGeneration.get()) return
+            if (configJson.isBlank()) {
+                shutdownTunnel("error", "Пустая конфигурация Xray")
+                return
+            }
+
+            val xrayDir = File(filesDir, "xray").apply { mkdirs() }
+            copyAssetIfMissing("xray/geoip.dat", File(xrayDir, "geoip.dat"))
+            copyAssetIfMissing("xray/geosite.dat", File(xrayDir, "geosite.dat"))
+
+            val configFile = File(xrayDir, "config.json")
+            configFile.writeText(configJson, Charsets.UTF_8)
+
+            val xrayBin = File(applicationInfo.nativeLibraryDir, "libxray.so")
+            if (!xrayBin.exists()) {
+                shutdownTunnel("error", "Ядро Xray не найдено (нужен arm64-v8a)")
+                return
+            }
+            if (!xrayBin.canExecute()) {
+                xrayBin.setExecutable(true)
+            }
+
+            lastXrayLog = ""
+            lastXrayError = ""
+            val pb = ProcessBuilder(xrayBin.absolutePath, "run", "-c", configFile.absolutePath)
+                .directory(xrayDir)
+                .redirectErrorStream(true)
+            pb.environment()["XRAY_LOCATION_ASSET"] = xrayDir.absolutePath
+            // Go runtime mobile tuning: prevents burst RAM spikes & GC pauses on 4K/Speedtest
+            pb.environment()["GOMEMLIMIT"] = "64MiB"
+            pb.environment()["GOGC"] = "100"
+            val proc = pb.start()
+            xrayProcess = proc
+
+            Thread {
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            val trimmed = line?.trim().orEmpty()
+                            if (trimmed.isNotEmpty()) {
+                                lastXrayLog = trimmed
+                                if (trimmed.contains("Failed to start", ignoreCase = true) ||
+                                    trimmed.contains("[Error]", ignoreCase = true) ||
+                                    trimmed.contains("failed to load", ignoreCase = true)
+                                ) {
+                                    lastXrayError = trimmed
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.start()
+
+            if (!waitForPort(socksPort, 3000)) {
+                if (stopping.get() || gen != bootGeneration.get()) return
+                val rawErr = lastXrayError.ifEmpty { lastXrayLog }
+                val hint = if (rawErr.isNotEmpty()) {
+                    rawErr.take(600)
+                } else {
+                    "Xray не открыл локальный порт $socksPort"
+                }
+                shutdownTunnel("error", hint)
+                return
+            }
+            if (stopping.get() || gen != bootGeneration.get()) return
+
+            if (tunMode) {
+                // hev-socks5-tunnel official Android tuning:
+                // - mtu 8500 minimizes packet overhead inside virtual TUN
+                // - mapdns (198.18.0.2:53 -> 240.0.0.0/4) passes real domain names to Xray SOCKS5
+                //   so DNS works reliably even when remote servers block UDP/53!
+                val tunMtu = if (mtu < 8500) 8500 else mtu
+                val builder = Builder()
+                    .setSession("Nori")
+                    .setMtu(tunMtu)
+                    .addAddress("198.18.0.1", 30)
+                    .addRoute("0.0.0.0", 0)
+                    .addDnsServer("198.18.0.2")
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: Exception) {
+                }
+                // Per-app split tunneling (banks, Mir Pay, Gosuslugi, etc. bypass VPN completely)
+                for (pkg in disallowedApps) {
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                    } catch (_: Exception) {
+                    }
+                }
+                val tun = builder.establish()
+                if (tun == null) {
+                    shutdownTunnel("error", "Система не разрешила создать VPN-интерфейс")
+                    return
+                }
+                tunInterface = tun
+
+                val tproxyFile = File(xrayDir, "tproxy.yml")
+                tproxyFile.writeText(
+                    """
+                    tunnel:
+                      mtu: $tunMtu
+                      ipv4: 198.18.0.1
+                    socks5:
+                      port: $socksPort
+                      address: 127.0.0.1
+                      udp: 'udp'
+                    mapdns:
+                      address: 198.18.0.2
+                      port: 53
+                      network: 240.0.0.0
+                      netmask: 240.0.0.0
+                      cache-size: 10000
+                    misc:
+                      task-stack-size: 86016
+                      tcp-buffer-size: 131072
+                      udp-recv-buffer-size: 1048576
+                      udp-copy-buffer-nums: 10
+                      max-session-count: 2048
+                      connect-timeout: 5000
+                      tcp-read-write-timeout: 300000
+                      udp-read-write-timeout: 60000
+                      log-level: error
+                    """.trimIndent(),
+                    Charsets.UTF_8,
+                )
+
+                val started = try {
+                    TProxyService.TProxyStartService(tproxyFile.absolutePath, tun.fd)
+                } catch (t: Throwable) {
+                    shutdownTunnel("error", "Ошибка запуска туннеля: ${t.javaClass.simpleName}: ${t.message}")
+                    return
+                }
+                if (!started) {
+                    shutdownTunnel("error", "hev-socks5-tunnel не запустился")
+                    return
+                }
+            }
+
+            running = true
+            currentState = "connected"
+            activeStartedAtMs = currentStartedAt
+            activeCountry = currentCountry
+            activeNodeName = currentNode
+            activeNodeId = currentNodeId
+            lastError = null
+            persistSnapshot(this)
+
+            val notifSub = if (tunMode) currentNode else "Прокси-режим (:$socksPort)"
+            mainHandler.post {
+                if (stopping.get() || gen != bootGeneration.get()) return@post
+                showForeground(currentCountry, currentNode, currentStartedAt, notifSub)
+                if (islandEnabled) {
+                    showOrUpdateIsland(currentCountry)
+                }
+            }
+            emitState("connected", null)
+        } catch (t: Throwable) {
+            shutdownTunnel("error", t.message ?: "Ошибка запуска VPN")
+        }
+    }
+
+    private fun copyAssetIfMissing(assetPath: String, dest: File) {
+        if (dest.exists() && dest.length() > 100_000L) return
+        assets.open(assetPath).use { input ->
+            dest.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+    }
+
+    private fun waitForPort(port: Int, timeoutMs: Int): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && !stopping.get()) {
+            try {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress("127.0.0.1", port), 100)
+                    return true
+                }
+            } catch (_: Exception) {
+                try {
+                    Thread.sleep(40)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private fun stopInternalProcesses() {
+        try {
+            if (TProxyService.TProxyIsRunning()) {
+                TProxyService.TProxyStopService()
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            tunInterface?.close()
+        } catch (_: Exception) {
+        }
+        tunInterface = null
+        val proc = xrayProcess
+        xrayProcess = null
+        if (proc != null) {
+            try {
+                proc.destroy()
+                // Wait briefly so the old xray releases ports 10808/10809/10085 before restarting
+                // (compatible with Android 7.0+ / API 24 without relying on API 26 waitFor timeout).
+                val deadline = System.currentTimeMillis() + 650L
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        proc.exitValue()
+                        break
+                    } catch (_: IllegalThreadStateException) {
+                        Thread.sleep(30)
+                    }
+                }
+                try {
+                    proc.exitValue()
+                } catch (_: IllegalThreadStateException) {
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        proc.destroyForcibly()
+                    } else {
+                        proc.destroy()
+                    }
+                    Thread.sleep(100)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun shutdownTunnel(state: String, errorMsg: String?) {
+        bootGeneration.incrementAndGet()
+        stopping.set(true)
+        unregisterNetworkWatcher()
+        running = false
+        currentState = state
+        activeStartedAtMs = 0L
+        lastError = errorMsg
+        if (state == "disconnected") {
+            clearSnapshot(this)
+        } else {
+            persistSnapshot(this)
+        }
+        stopInternalProcesses()
+        mainHandler.post {
+            removeIsland()
+            stopForegroundCompat()
+            stopSelf()
+        }
+        emitState(state, errorMsg)
+    }
+
+    private fun emitState(state: String, errorMsg: String?) {
+        val intent = Intent(ACTION_STATE_BROADCAST).apply {
+            setPackage(packageName)
+            putExtra("state", state)
+            putExtra("startedAtMs", activeStartedAtMs)
+            putExtra("country", activeCountry)
+            putExtra("nodeName", activeNodeName)
+            putExtra("nodeId", activeNodeId)
+            if (errorMsg != null) putExtra("error", errorMsg)
+        }
+        sendBroadcast(intent)
+    }
+
+    override fun onRevoke() {
+        shutdownTunnel("disconnected", null)
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        unregisterNetworkWatcher()
+        running = false
+        currentState = "disconnected"
+        activeStartedAtMs = 0L
+        clearSnapshot(this)
+        stopInternalProcesses()
+        removeIsland()
+        super.onDestroy()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // Remove legacy low-importance channel if present
+            try { nm.deleteNotificationChannel("flozvpn_live_status") } catch (_: Exception) {}
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                // Silent IMPORTANCE_DEFAULT satisfies both stock Android 16 Live Updates & OriginOS 6 Origin Island
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    "Статус подключения",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "Живой значок Nori со страной в строке состояния"
+                    setShowBadge(false)
+                    enableVibration(false)
+                    enableLights(false)
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun showForeground(
+        country: String,
+        nodeName: String,
+        startedAtMs: Long,
+        subtitle: String,
+    ) {
+        val notif = buildNotification(country, subtitle.ifBlank { nodeName }, startedAtMs)
+        if (!foregroundShown) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            foregroundShown = true
+        } else {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, notif)
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        foregroundShown = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+    }
+
+    private fun countryFlagEmoji(raw: String): String {
+        val code = raw.trim().uppercase()
+        if (code.length != 2 || code[0] !in 'A'..'Z' || code[1] !in 'A'..'Z') return "🛡"
+        val first = 0x1F1E6 + (code[0] - 'A')
+        val second = 0x1F1E6 + (code[1] - 'A')
+        return String(Character.toChars(first)) + String(Character.toChars(second))
+    }
+
+    private fun stripLeadingFlags(raw: String): String {
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            val cp = raw.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val isFlag = cp in 0x1F1E6..0x1F1FF || cp == 0xFE0F || cp == 0x200D
+            val isSep = cp == ' '.code || cp == '\t'.code || cp == '·'.code ||
+                cp == '-'.code || cp == '–'.code || cp == '—'.code || cp == '|'.code || cp == '•'.code
+            if (isFlag || isSep) {
+                i += charCount
+            } else {
+                break
+            }
+        }
+        return raw.substring(i).trim()
+    }
+
+    private fun makeCountryBadge(code: String): Bitmap {
+        val size = 128
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val rect = RectF(4f, 4f, size - 4f, size - 4f)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                Color.parseColor("#102C4A"),
+                Color.parseColor("#071220"),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(rect, 34f, 34f, bg)
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+            shader = LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                Color.parseColor("#997DD3FC"),
+                Color.parseColor("#4438BDF8"),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(rect, 34f, 34f, rim)
+        val label = code.trim().uppercase().take(3).ifEmpty { "ON" }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E8F6FF")
+            textSize = if (label.length >= 3) 40f else 48f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val cy = size / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, size / 2f, cy, textPaint)
+        return bmp
+    }
+
+    private fun buildNotification(
+        country: String,
+        subtitle: String,
+        startedAtMs: Long,
+    ): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            this,
+            20,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val discIntent = Intent(this, FlozVpnService::class.java).apply {
+            action = ACTION_DISCONNECT_CLICK
+        }
+        val discPi = PendingIntent.getService(
+            this,
+            21,
+            discIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val shortTag = country.trim().uppercase().take(6).ifEmpty { "ON" }
+        val flag = countryFlagEmoji(shortTag)
+        val isConnecting = subtitle.startsWith("Подключаемся")
+        val cleanNode = stripLeadingFlags(subtitle).ifBlank { "Защита активна" }
+        // Keep header title short so it never collides with the chronometer (03:49) on OriginOS / OneUI.
+        val titleText = if (shortTag.length == 2) "$flag Nori" else "Nori"
+        val bodyText = if (isConnecting) "Устанавливаем защищённый туннель" else cleanNode
+
+        builder
+            .setSmallIcon(R.drawable.ic_stat_floz)
+            .setLargeIcon(makeCountryBadge(shortTag))
+            .setColor(Color.parseColor("#38BDF8"))
+            .setContentTitle(titleText)
+            .setContentText(bodyText)
+            .setSubText(shortTag)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setWhen(startedAtMs)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setContentIntent(openPi)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(Notification.Action.Builder(null, "Отключить", discPi).build())
+
+        // Android 16+ (API 36+) Official Live Updates — renders native status bar / island capsule
+        // universally across OEMs with ZERO overlay permission!
+        if (Build.VERSION.SDK_INT >= 36 && islandEnabled) {
+            val chipLabel = if (shortTag.length == 2) "$flag $shortTag" else shortTag
+            try {
+                builder.javaClass
+                    .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                    .invoke(builder, true)
+            } catch (_: Exception) {
+            }
+            try {
+                builder.javaClass
+                    .getMethod("setShortCriticalText", CharSequence::class.java)
+                    .invoke(builder, chipLabel)
+            } catch (_: Exception) {
+            }
+            try {
+                val extras = android.os.Bundle().apply {
+                    putBoolean("android.requestPromotedOngoing", true)
+                    putCharSequence("android.shortCriticalText", chipLabel)
+                }
+                builder.addExtras(extras)
+            } catch (_: Exception) {
+            }
+        }
+        val built = builder.build()
+        if (Build.VERSION.SDK_INT >= 36) {
+            val canPost = canUseNativeLiveUpdates(this)
+            val hasChar = try {
+                built.javaClass.getMethod("hasPromotableCharacteristics").invoke(built) == true
+            } catch (_: Throwable) {
+                false
+            }
+            liveUpdateStatus = "canPost=$canPost,char=$hasChar"
+        } else {
+            liveUpdateStatus = "api_${Build.VERSION.SDK_INT}"
+        }
+        return built
+    }
+
+    private fun dp(value: Float): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value,
+            resources.displayMetrics,
+        ).toInt()
+
+    private fun showOrUpdateIsland(country: String) {
+        // On Android 16+ with native Live Updates active, the system renders the status bar capsule
+        // with ZERO extra permissions — skip floating overlay to avoid duplicates.
+        if (canUseNativeLiveUpdates(this)) {
+            removeIsland()
+            return
+        }
+        // On older Android versions, draw the cutout pill silently ONLY if overlay was already granted.
+        // Never pop permission prompts or nagging warnings.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            return
+        }
+        if (islandView != null) {
+            islandCountryText?.text = country
+            return
+        }
+
+        var targetY = dp(6f)
+        var spacerW = dp(52f)
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val cutout = windowManager?.currentWindowMetrics?.windowInsets?.displayCutout
+                val rect = cutout?.boundingRects?.firstOrNull()
+                if (rect != null && rect.height() > 0) {
+                    val pillH = dp(30f)
+                    targetY = (rect.centerY() - pillH / 2).coerceAtLeast(dp(2f))
+                    spacerW = (rect.width() + dp(22f)).coerceIn(dp(42f), dp(86f))
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(11f), dp(4f), dp(12f), dp(4f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(99f).toFloat()
+                setColor(Color.parseColor("#FA000000"))
+                setStroke(dp(0.8f).coerceAtLeast(1), Color.parseColor("#2EFFFFFF"))
+            }
+            elevation = dp(8f).toFloat()
+            alpha = 1f
+            scaleX = 0.86f
+            scaleY = 0.86f
+            setOnClickListener {
+                val openIntent = Intent(this@FlozVpnService, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                startActivity(openIntent)
+            }
+        }
+
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_stat_floz)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(15f), dp(15f))
+        }
+        val cameraSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(spacerW, 1)
+        }
+        val label = TextView(this).apply {
+            text = country
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            includeFontPadding = false
+        }
+        islandCountryText = label
+
+        pill.addView(icon)
+        pill.addView(cameraSpacer)
+        pill.addView(label)
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(30f),
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = targetY
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        try {
+            windowManager?.addView(pill, params)
+            islandView = pill
+            pill.animate().scaleX(1f).scaleY(1f).setDuration(220).start()
+        } catch (t: Throwable) {
+            islandView = null
+            android.util.Log.e("FlozIsland", "Failed to add island overlay", t)
+            emitState("island_warn", "Не удалось показать остров: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun removeIsland() {
+        val v = islandView ?: return
+        islandView = null
+        islandCountryText = null
+        try {
+            v.animate()
+                .alpha(0f)
+                .scaleX(0.75f)
+                .scaleY(0.75f)
+                .setDuration(160)
+                .withEndAction {
+                    try {
+                        windowManager?.removeView(v)
+                    } catch (_: Exception) {
+                    }
+                }
+                .start()
+        } catch (_: Exception) {
+            try {
+                windowManager?.removeView(v)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

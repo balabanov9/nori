@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Nori · Панель обновлений и Push</title>
+  <style>
+    :root {
+      --bg: #05080f;
+      --card: rgba(14, 24, 39, 0.72);
+      --card-inner: rgba(255, 255, 255, 0.045);
+      --border: rgba(186, 230, 253, 0.14);
+      --ink: #f4f9ff;
+      --muted: #8fa3bd;
+      --cyan: #38bdf8;
+      --ice: #bae6fd;
+      --cobalt: #0284c7;
+      --danger: #fb7185;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(640px 420px at 14% -8%, rgba(56, 189, 248, 0.22), transparent 65%),
+        radial-gradient(560px 380px at 90% 6%, rgba(2, 132, 199, 0.18), transparent 65%),
+        var(--bg);
+      padding: 28px 18px 60px;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap; margin-bottom: 22px;
+    }
+    .brand { display: flex; align-items: center; gap: 13px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 13px;
+      background: linear-gradient(135deg, #0b1c36, #061020);
+      border: 1px solid rgba(186, 230, 253, 0.34);
+      display: grid; place-items: center;
+      box-shadow: 0 10px 28px -10px rgba(56, 189, 248, 0.55);
+    }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.4px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 7px 14px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border);
+      font-size: 12.5px; font-weight: 600; backdrop-filter: blur(20px);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+    .dot.off { background: #64748b; box-shadow: none; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 22px;
+      backdrop-filter: blur(22px) saturate(145%);
+      -webkit-backdrop-filter: blur(22px) saturate(145%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 18px 44px -22px rgba(0,0,0,0.7);
+    }
+    .card h2 { margin: 0 0 14px; font-size: 17px; letter-spacing: -0.25px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 11px 0 5px; }
+    input, textarea, select {
+      width: 100%; border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--card-inner);
+      color: var(--ink); font: inherit; font-size: 13.5px;
+      padding: 10px 12px; outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--cyan); }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .btns { display: flex; gap: 10px; margin-top: 16px; }
+    button {
+      flex: 1; height: 44px; border-radius: 999px; cursor: pointer;
+      font: inherit; font-size: 14px; font-weight: 600;
+      border: 1px solid rgba(255,255,255,0.28);
+      transition: transform 140ms ease, filter 140ms ease;
+    }
+    button:active { transform: scale(0.97); }
+    .btn-primary {
+      color: #fff;
+      background: linear-gradient(180deg, var(--cyan), var(--cobalt));
+      box-shadow: 0 10px 24px -10px rgba(56, 189, 248, 0.75);
+    }
+    .btn-glass { color: var(--ink); background: rgba(255,255,255,0.1); }
+    .list { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .item {
+      border-radius: 16px; padding: 11px 13px;
+      background: var(--card-inner); border: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+    }
+    .item strong { display: block; font-size: 13.5px; }
+    .item p { margin: 2px 0 0; font-size: 12.2px; color: var(--muted); }
+    .del {
+      flex: none; height: 30px; padding: 0 10px; border-radius: 999px;
+      font-size: 11.5px; color: var(--danger);
+      background: rgba(251, 113, 133, 0.12); border: 1px solid rgba(251, 113, 133, 0.28);
+    }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px;
+      padding: 11px 18px; border-radius: 999px;
+      background: rgba(15, 29, 48, 0.92); border: 1px solid rgba(56,189,248,0.45);
+      color: var(--ice); font-size: 13px; font-weight: 600;
+      opacity: 0; pointer-events: none; transform: translateY(8px);
+      transition: all 180ms ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--muted); word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">
+          <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+            <path d="M16 50V14" stroke="#38BDF8" stroke-width="11" stroke-linecap="round"/>
+            <path d="M48 50V14" stroke="#7DD3FC" stroke-width="11" stroke-linecap="round"/>
+            <path d="M16 14L48 50" stroke="#E0F2FE" stroke-width="11" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Nori Control Center</h1>
+          <div class="sub">OTA-обновления и мгновенные push-уведомления (FCM v1)</div>
+        </div>
+      </div>
+      <div class="pill" id="fcmPill"><span class="dot off" id="fcmDot"></span><span id="fcmLabel">FCM: проверка...</span></div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <h2>Опубликовать обновление (OTA)</h2>
+        <div class="row">
+          <div><label>Версия</label><input id="ver" placeholder="1.0.1" /></div>
+          <div><label>versionCode</label><input id="code" type="number" placeholder="2" /></div>
+        </div>
+        <label>Заголовок</label>
+        <input id="relTitle" placeholder="Nori 1.0.1" />
+        <label>Ссылка на APK</label>
+        <input id="dlUrl" placeholder="https://example.com/dl/nori-v1.0.1.apk" />
+        <label>SHA-256 (авто из списка APK или вручную)</label>
+        <input id="sha" class="mono" placeholder="sha256..." />
+        <label>Список изменений (по строке: Заголовок | Описание)</label>
+        <textarea id="notes" rows="3" placeholder="Быстрее ядро | Оптимизированы буферы TUN"></textarea>
+        <div class="btns">
+          <button class="btn-glass" onclick="loadStatus()">Обновить</button>
+          <button class="btn-primary" onclick="publishRelease()">Опубликовать</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Отправить Push-уведомление</h2>
+        <label>Заголовок (необязательно)</label>
+        <input id="pushTitle" placeholder="Nori" value="Nori" />
+        <label>Текст уведомления</label>
+        <textarea id="pushBody" rows="4" placeholder="Плановые техработы в 03:00 МСК (~5 минут)..."></textarea>
+        <label>Приоритет / тип</label>
+        <select id="pushSev">
+          <option value="info">Инфо</option>
+          <option value="maintenance">Техработы</option>
+          <option value="critical">Важно</option>
+        </select>
+        <div class="btns">
+          <button class="btn-glass" onclick="sendPush(false)">Только в ленту</button>
+          <button class="btn-primary" onclick="sendPush(true)">Отправить Push</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid" style="margin-top:16px">
+      <section class="card">
+        <h2>APK в хранилище</h2>
+        <div class="list" id="apkList"></div>
+      </section>
+      <section class="card">
+        <h2>История объявлений</h2>
+        <div class="list" id="annList"></div>
+      </section>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const toast = (m) => {
+      const el = document.getElementById('toast');
+      el.textContent = m; el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2600);
+    };
+    async function loadStatus() {
+      const res = await fetch('/admin/api/status');
+      const d = await res.json();
+      const f = d.fcm || {};
+      document.getElementById('fcmDot').className = 'dot' + (f.enabled ? '' : ' off');
+      document.getElementById('fcmLabel').textContent = f.enabled ? `FCM: ${f.project_id}` : 'FCM: не настроен';
+      const r = d.release || {};
+      if (r.version) document.getElementById('ver').value = r.version;
+      if (r.versionCode) document.getElementById('code').value = r.versionCode;
+      if (r.title) document.getElementById('relTitle').value = r.title;
+      if (r.download_url) document.getElementById('dlUrl').value = r.download_url;
+      if (r.sha256) document.getElementById('sha').value = r.sha256;
+      const apks = document.getElementById('apkList');
+      apks.innerHTML = (d.apks || []).length ? d.apks.map(a => `
+        <div class="item">
+          <div><strong>${a.name}</strong><p>${(a.sizeBytes/1e6).toFixed(1)} МБ</p><div class="mono">${a.sha256}</div></div>
+          <button class="btn-glass" style="flex:none;height:32px;padding:0 12px;font-size:12px" onclick="document.getElementById('sha').value='${a.sha256}'">SHA</button>
+        </div>`).join('') : '<div class="sub">Положите APK в data/apks/</div>';
+      const anns = document.getElementById('annList');
+      anns.innerHTML = (d.announcements || []).length ? d.announcements.map(x => `
+        <div class="item">
+          <div><strong>${x.title}</strong><p>${x.body}</p></div>
+          <button class="del" onclick="delAnn('${x.id}')">Удалить</button>
+        </div>`).join('') : '<div class="sub">Объявлений пока нет</div>';
+    }
+    async function publishRelease() {
+      const notes = document.getElementById('notes').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+        const [title, description] = l.split('|').map(s => (s||'').trim());
+        return { icon: 'sparkles', title: title || l, description: description || '' };
+      });
+      const payload = {
+        enabled: true, mandatory: false,
+        version: document.getElementById('ver').value.trim(),
+        versionCode: Number(document.getElementById('code').value),
+        title: document.getElementById('relTitle').value.trim(),
+        download_url: document.getElementById('dlUrl').value.trim(),
+        sha256: document.getElementById('sha').value.trim(),
+        notes
+      };
+      const res = await fetch('/admin/api/release', {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+      });
+      toast(res.ok ? 'Релиз опубликован' : 'Ошибка публикации');
+      loadStatus();
+    }
+    async function sendPush(sendFcm) {
+      const payload = {
+        title: document.getElementById('pushTitle').value.trim() || 'Nori',
+        body: document.getElementById('pushBody').value.trim(),
+        severity: document.getElementById('pushSev').value,
+        sendFcm
+      };
+      const res = await fetch('/admin/api/push', {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+      });
+      const d = await res.json();
+      if (res.ok) {
+        document.getElementById('pushBody').value = '';
+        toast(sendFcm ? (d.fcm?.sent ? 'Push отправлен в FCM!' : 'В ленте (FCM не настроен)') : 'Добавлено в ленту');
+      } else {
+        toast(d.error || 'Ошибка отправки');
+      }
+      loadStatus();
+    }
+    async function delAnn(id) {
+      await fetch('/admin/api/announcements/' + encodeURIComponent(id), { method: 'DELETE' });
+      toast('Удалено'); loadStatus();
+    }
+    loadStatus();
+  </script>
+</body>
+</html>

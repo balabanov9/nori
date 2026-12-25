@@ -1,0 +1,687 @@
+import 'dart:convert';
+
+import '../models/floz_models.dart';
+import 'country_detector.dart';
+
+/// Builds fast-connect Xray-core JSON configs and parses Xray JSON outbounds.
+class XrayConfigBuilder {
+  static String buildJson({
+    required ServerNode? active,
+    required List<ServerNode> servers,
+    required RoutingMode mode,
+    required FlozSettings settings,
+    bool pretty = true,
+  }) {
+    final proxyOutbound = active == null
+        ? {
+            'tag': 'proxy',
+            'protocol': 'freedom',
+            'settings': {},
+          }
+        : _buildOutbound(active, settings);
+
+    final rules = <Map<String, dynamic>>[];
+
+    final isDomainHost = active != null &&
+        active.host.isNotEmpty &&
+        !RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(active.host) &&
+        !active.host.contains(':');
+
+    if (mode == RoutingMode.direct) {
+      rules.add({
+        'type': 'field',
+        'network': 'tcp,udp',
+        'outboundTag': 'direct',
+      });
+    } else {
+      // Keep API traffic local & avoid routing RU DNS through foreign proxy
+      rules.add({
+        'type': 'field',
+        'inboundTag': ['api-in'],
+        'outboundTag': 'api',
+      });
+      if (settings.bypassLan) {
+        rules.add({
+          'type': 'field',
+          'ip': ['geoip:private'],
+          'outboundTag': 'direct',
+        });
+      }
+      if (mode == RoutingMode.rule) {
+        final hasDirectDns = settings.bypassRu || settings.bypassDomains.isNotEmpty;
+        if (hasDirectDns) {
+          rules.add({
+            'type': 'field',
+            'ip': ['77.88.8.8', '77.88.8.1'],
+            'outboundTag': 'direct',
+          });
+        }
+        // User-added direct domains ALWAYS take priority over ad-block and geosite lists.
+        if (settings.bypassDomains.isNotEmpty) {
+          rules.add({
+            'type': 'field',
+            'domain': settings.bypassDomains
+                .map((d) => 'domain:${d.trim().toLowerCase()}')
+                .toList(),
+            'outboundTag': 'direct',
+          });
+        }
+        if (settings.blockAds) {
+          rules.add({
+            'type': 'field',
+            'domain': ['geosite:category-ads-all'],
+            'outboundTag': 'block',
+          });
+        }
+        if (settings.bypassRu) {
+          rules.add({
+            'type': 'field',
+            'domain': ['geosite:category-ru'],
+            'outboundTag': 'direct',
+          });
+          rules.add({
+            'type': 'field',
+            'ip': ['geoip:ru'],
+            'outboundTag': 'direct',
+          });
+        }
+      }
+      // Drop UDP/443 (QUIC) on TCP-based nodes so browsers/YouTube immediately use HTTP/2 over
+      // Vision/TCP in 1 RTT instead of stalling on UDP-over-TCP. Leave open on native Hysteria2!
+      if (settings.blockQuic &&
+          active != null &&
+          active.protocol != ProxyProtocol.hysteria2) {
+        rules.add({
+          'type': 'field',
+          'network': 'udp',
+          'port': '443',
+          'outboundTag': 'block',
+        });
+      }
+      rules.add({
+        'type': 'field',
+        'network': 'tcp,udp',
+        'outboundTag': 'proxy',
+      });
+    }
+
+    // Deadlock-free DNS:
+    // - Proxy server's own domain always resolves via system DNS ("localhost")
+    //   so DoH blocking or chicken-and-egg routing can never stall tunnel startup.
+    // - RU direct domains resolve via Yandex DNS (77.88.8.8) when bypassRu is on.
+    // - Remote proxy domains use DoH with fallback enabled (no skipFallback trap!).
+    final directDnsDomains = <String>[
+      if (mode == RoutingMode.rule && settings.bypassRu) 'geosite:category-ru',
+      if (mode == RoutingMode.rule)
+        ...settings.bypassDomains.map((d) => 'domain:${d.trim().toLowerCase()}'),
+    ];
+    final dnsServers = <dynamic>[
+      if (isDomainHost)
+        {
+          'address': 'localhost',
+          'domains': ['full:${active.host}'],
+        },
+      if (directDnsDomains.isNotEmpty)
+        {
+          'address': '77.88.8.8',
+          'domains': directDnsDomains,
+        },
+      if (settings.dohEnabled)
+        {
+          'address': 'https://${settings.dnsServer}/dns-query',
+        }
+      else
+        settings.dnsServer,
+      'localhost',
+    ];
+
+    final config = <String, dynamic>{
+      'log': {
+        'loglevel': 'error',
+      },
+      'stats': <String, dynamic>{},
+      'api': {
+        'tag': 'api',
+        'services': ['HandlerService', 'StatsService'],
+      },
+      'policy': {
+        'levels': {
+          '0': {
+            'handshake': 4,
+            'connIdle': 300,
+            'uplinkOnly': 1,
+            'downlinkOnly': 1,
+            'bufferSize': 128,
+          },
+        },
+        'system': {
+          'statsOutboundUplink': true,
+          'statsOutboundDownlink': true,
+        },
+      },
+      'dns': {
+        'queryStrategy': 'UseIPv4',
+        'servers': dnsServers,
+      },
+      'inbounds': [
+        {
+          'tag': 'socks-in',
+          'listen': '127.0.0.1',
+          'port': settings.socksPort,
+          'protocol': 'socks',
+          'settings': {
+            'auth': 'noauth',
+            'udp': true,
+          },
+          'sniffing': {
+            'enabled': true,
+            'destOverride': ['http', 'tls', 'quic'],
+            'routeOnly': true,
+          },
+        },
+        {
+          'tag': 'http-in',
+          'listen': '127.0.0.1',
+          'port': settings.httpPort,
+          'protocol': 'http',
+          'settings': {
+            'allowTransparent': false,
+          },
+        },
+        {
+          'tag': 'api-in',
+          'listen': '127.0.0.1',
+          'port': settings.apiPort,
+          'protocol': 'dokodemo-door',
+          'settings': {
+            'address': '127.0.0.1',
+          },
+        },
+      ],
+      'outbounds': [
+        proxyOutbound,
+        {
+          'tag': 'direct',
+          'protocol': 'freedom',
+          'settings': <String, dynamic>{},
+          'streamSettings': {
+            'sockopt': {
+              'domainStrategy': 'UseIPv4',
+              'tcpFastOpen': settings.tcpFastOpen,
+              'tcpNoDelay': true,
+              'tcpKeepAliveInterval': 15,
+            },
+          },
+        },
+        {
+          'tag': 'block',
+          'protocol': 'blackhole',
+          'settings': {
+            'response': {'type': 'http'},
+          },
+        },
+      ],
+      'routing': {
+        // "AsIs" avoids blocking DNS lookups on mobile networks when routing foreign domains
+        // (literal RU IPs still match geoip:ru, and RU/custom domains match geosite/domain rules).
+        'domainStrategy': 'AsIs',
+        'rules': rules,
+      },
+    };
+
+    return pretty
+        ? const JsonEncoder.withIndent('  ').convert(config)
+        : jsonEncode(config);
+  }
+
+  static Map<String, String> _extractTlsPins(ServerNode node) {
+    String pcs = '';
+    String vcn = '';
+    final uriQ = Uri.tryParse(node.rawUri)?.queryParameters;
+    if (uriQ != null && uriQ.isNotEmpty) {
+      pcs = (uriQ['pcs'] ?? uriQ['pinSHA256'] ?? uriQ['pinsha256'] ?? '').trim();
+      vcn = (uriQ['vcn'] ?? '').trim();
+    } else if (node.rawUri.trimLeft().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(node.rawUri);
+        if (decoded is Map<String, dynamic>) {
+          final stream = decoded['streamSettings'] as Map<String, dynamic>?;
+          final tls = stream?['tlsSettings'] as Map<String, dynamic>?;
+          final rawPcs = tls?['pinnedPeerCertSha256'];
+          if (rawPcs is String) {
+            pcs = rawPcs.trim();
+          }
+          vcn = (tls?['verifyPeerCertByName'] ?? '').toString().trim();
+        }
+      } catch (_) {}
+    }
+    if (pcs.contains(':')) {
+      pcs = pcs.replaceAll(':', '').toLowerCase();
+    }
+    return {
+      if (pcs.isNotEmpty) 'pcs': pcs,
+      if (vcn.isNotEmpty) 'vcn': vcn,
+    };
+  }
+
+  static Map<String, dynamic>? _buildFromRawJsonOutbound(
+    ServerNode node,
+    FlozSettings settings,
+  ) {
+    final raw = node.rawUri.trimLeft();
+    if (!raw.startsWith('{')) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      if (decoded['protocol'] == null) return null;
+      final out = jsonDecode(jsonEncode(decoded)) as Map<String, dynamic>;
+      out['tag'] = 'proxy';
+      // Xray-core v26.x removed allowInsecure; strip it so server-provided JSON never fails to start.
+      final stream = out['streamSettings'];
+      if (stream is Map<String, dynamic>) {
+        final tls = stream['tlsSettings'];
+        if (tls is Map<String, dynamic>) {
+          tls.remove('allowInsecure');
+        }
+        // Keep proxy outbound safe on mobile DPI/NAT middleboxes that drop TFO SYN-data.
+        final sockopt = stream['sockopt'];
+        if (sockopt is Map<String, dynamic>) {
+          sockopt.putIfAbsent('tcpNoDelay', () => true);
+        }
+        // Migrate legacy hysteriaSettings obfs (salamander) into Xray v26 finalmask.udp.
+        final hy = stream['hysteriaSettings'];
+        if (hy is Map<String, dynamic>) {
+          final obfsType = (hy['obfs'] ?? '').toString().trim().toLowerCase();
+          final obfsPass = (hy['obfsPassword'] ?? hy['obfs-password'] ?? '').toString().trim();
+          if (obfsType == 'salamander' && obfsPass.isNotEmpty) {
+            hy.remove('obfs');
+            hy.remove('obfsPassword');
+            hy.remove('obfs-password');
+            final existingFm = stream['finalmask'];
+            final fm = existingFm is Map<String, dynamic> ? existingFm : <String, dynamic>{};
+            fm.putIfAbsent(
+              'udp',
+              () => [
+                {
+                  'type': 'salamander',
+                  'settings': {'password': obfsPass},
+                },
+              ],
+            );
+            stream['finalmask'] = fm;
+          }
+          // Apply optional user Hysteria2 Brutal speed profile when node omits up/down
+          if (settings.hy2UpMbps > 0) {
+            hy.putIfAbsent('up', () => '${settings.hy2UpMbps} mbps');
+          }
+          if (settings.hy2DownMbps > 0) {
+            hy.putIfAbsent('down', () => '${settings.hy2DownMbps} mbps');
+          }
+        }
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Builds a single Xray outbound JSON string (used by native URL-test).
+  static String buildOutboundJson(ServerNode node, FlozSettings settings) =>
+      jsonEncode(_buildOutbound(node, settings));
+
+  static Map<String, dynamic> _buildOutbound(
+    ServerNode node,
+    FlozSettings settings,
+  ) {
+    // Preserve exact server-provided Xray JSON outbounds (xhttp extra/mode, ws headers,
+    // grpc tuning, hysteria settings, reality keys, encryption, etc.) verbatim!
+    final rawOutbound = _buildFromRawJsonOutbound(node, settings);
+    if (rawOutbound != null) return rawOutbound;
+
+    final net = node.network.toLowerCase();
+    final sec = node.security.toLowerCase();
+    final isVision = node.flow.toLowerCase().contains('vision');
+    final tlsPins = _extractTlsPins(node);
+
+    final streamSettings = <String, dynamic>{
+      'network': net == 'quic' ? 'tcp' : net,
+      'security': sec == 'aead' ? 'none' : sec,
+      'sockopt': {
+        'tcpNoDelay': true,
+        'tcpKeepAliveInterval': 15,
+      },
+    };
+
+    if (sec == 'reality') {
+      streamSettings['realitySettings'] = {
+        'fingerprint': node.fingerprint.isEmpty ? 'chrome' : node.fingerprint,
+        'serverName': node.sni.isEmpty ? node.host : node.sni,
+        'publicKey': node.publicKey,
+        'shortId': node.shortId,
+        if (node.spiderX.isNotEmpty) 'spiderX': node.spiderX,
+      };
+    } else if (sec == 'tls') {
+      streamSettings['tlsSettings'] = {
+        'serverName': node.sni.isEmpty ? node.host : node.sni,
+        'fingerprint': node.fingerprint.isEmpty ? 'chrome' : node.fingerprint,
+        if (node.alpn.isNotEmpty)
+          'alpn': node.alpn.split(',').map((e) => e.trim()).toList(),
+        if (tlsPins.containsKey('pcs'))
+          'pinnedPeerCertSha256': tlsPins['pcs'],
+        if (tlsPins.containsKey('vcn'))
+          'verifyPeerCertByName': tlsPins['vcn'],
+      };
+    }
+
+    if (net == 'ws') {
+      streamSettings['wsSettings'] = {
+        'path': node.path.isEmpty ? '/' : node.path,
+        if (node.hostHeader.isNotEmpty) 'host': node.hostHeader,
+      };
+    } else if (net == 'grpc') {
+      final wantsMulti = node.rawUri.contains('mode=multi') ||
+          node.rawUri.contains('"multiMode":true') ||
+          node.rawUri.contains('"multiMode": true');
+      streamSettings['grpcSettings'] = {
+        'serviceName': node.serviceName,
+        'multiMode': wantsMulti,
+        if (node.hostHeader.isNotEmpty) 'authority': node.hostHeader,
+      };
+    } else if (net == 'xhttp' || net == 'splithttp') {
+      streamSettings['network'] = 'xhttp';
+      streamSettings['xhttpSettings'] = {
+        'path': node.path.isEmpty ? '/' : node.path,
+        if (node.hostHeader.isNotEmpty) 'host': node.hostHeader,
+      };
+    }
+
+    final mux = <String, dynamic>{
+      // Never enable Mux with XTLS-Vision, xhttp, grpc, or hysteria.
+      'enabled': settings.muxEnabled &&
+          !isVision &&
+          net != 'xhttp' &&
+          net != 'splithttp' &&
+          net != 'grpc' &&
+          node.protocol == ProxyProtocol.vless,
+      'concurrency': 8,
+    };
+
+    // Xray-core v26.x migrated VLESS/VMess/Trojan/Shadowsocks outbounds to flat settings
+    // (removing legacy "vnext" and "servers" arrays).
+    switch (node.protocol) {
+      case ProxyProtocol.vless:
+        return {
+          'tag': 'proxy',
+          'protocol': 'vless',
+          'settings': {
+            'address': node.host,
+            'port': node.port,
+            'id': node.uuidOrPass,
+            'encryption': 'none',
+            if (node.flow.isNotEmpty) 'flow': node.flow,
+          },
+          'streamSettings': streamSettings,
+          'mux': mux,
+        };
+      case ProxyProtocol.vmess:
+        return {
+          'tag': 'proxy',
+          'protocol': 'vmess',
+          'settings': {
+            'address': node.host,
+            'port': node.port,
+            'id': node.uuidOrPass,
+            'security': 'auto',
+          },
+          'streamSettings': streamSettings,
+          'mux': {'enabled': settings.muxEnabled, 'concurrency': 8},
+        };
+      case ProxyProtocol.trojan:
+        return {
+          'tag': 'proxy',
+          'protocol': 'trojan',
+          'settings': {
+            'address': node.host,
+            'port': node.port,
+            'password': node.uuidOrPass,
+          },
+          'streamSettings': streamSettings,
+        };
+      case ProxyProtocol.shadowsocks:
+        return {
+          'tag': 'proxy',
+          'protocol': 'shadowsocks',
+          'settings': {
+            'address': node.host,
+            'port': node.port,
+            'method': node.cipher.isEmpty ? 'aes-256-gcm' : node.cipher,
+            'password': node.uuidOrPass,
+          },
+          'streamSettings': {
+            'sockopt': {
+              'tcpFastOpen': settings.tcpFastOpen,
+              'tcpNoDelay': true,
+            },
+          },
+        };
+      case ProxyProtocol.hysteria2:
+        final q = Uri.tryParse(node.rawUri)?.queryParameters ?? const {};
+        var up = (q['up'] ?? q['upmbps'] ?? '').trim();
+        var down = (q['down'] ?? q['downmbps'] ?? '').trim();
+        final obfsType = (q['obfs'] ?? '').trim().toLowerCase();
+        final obfsPass = (q['obfs-password'] ?? q['obfsPassword'] ?? '').trim();
+        var auth = node.uuidOrPass;
+        if (node.rawUri.trimLeft().startsWith('{')) {
+          try {
+            final decoded = jsonDecode(node.rawUri);
+            if (decoded is Map<String, dynamic>) {
+              final stream = decoded['streamSettings'] as Map<String, dynamic>?;
+              final hy = stream?['hysteriaSettings'] as Map<String, dynamic>?;
+              if (up.isEmpty && hy?['up'] != null) up = hy!['up'].toString().trim();
+              if (down.isEmpty && hy?['down'] != null) down = hy!['down'].toString().trim();
+              if (auth.isEmpty && hy?['auth'] != null) auth = hy!['auth'].toString().trim();
+            }
+          } catch (_) {}
+        }
+        // Optional Hysteria2 Brutal speed hints from user settings when node omits them
+        if (up.isEmpty && settings.hy2UpMbps > 0) {
+          up = '${settings.hy2UpMbps} mbps';
+        }
+        if (down.isEmpty && settings.hy2DownMbps > 0) {
+          down = '${settings.hy2DownMbps} mbps';
+        }
+        // Xray-core v26.x removed allowInsecure; use pinnedPeerCertSha256 (pcs/pinSHA256)
+        // and verifyPeerCertByName (vcn) when supplied by the subscription URI or JSON.
+        return {
+          'tag': 'proxy',
+          'protocol': 'hysteria',
+          'settings': {
+            'version': 2,
+            'address': node.host,
+            'port': node.port,
+          },
+          'streamSettings': {
+            'network': 'hysteria',
+            'security': 'tls',
+            'hysteriaSettings': {
+              'version': 2,
+              'auth': auth,
+              if (up.isNotEmpty) 'up': up.contains(' ') ? up : '$up mbps',
+              if (down.isNotEmpty) 'down': down.contains(' ') ? down : '$down mbps',
+            },
+            'tlsSettings': {
+              'serverName': node.sni.isEmpty ? node.host : node.sni,
+              'alpn': node.alpn.isNotEmpty
+                  ? node.alpn.split(',').map((e) => e.trim()).toList()
+                  : ['h3'],
+              if (tlsPins.containsKey('pcs'))
+                'pinnedPeerCertSha256': tlsPins['pcs'],
+              if (tlsPins.containsKey('vcn'))
+                'verifyPeerCertByName': tlsPins['vcn'],
+            },
+            if (obfsType == 'salamander' && obfsPass.isNotEmpty)
+              'finalmask': {
+                'udp': [
+                  {
+                    'type': 'salamander',
+                    'settings': {'password': obfsPass},
+                  },
+                ],
+              },
+          },
+        };
+    }
+  }
+}
+
+class XrayJsonParser {
+  static int _seq = 0;
+
+  static bool looksLikeXrayJson(String raw) {
+    final t = raw.trim();
+    return (t.startsWith('{') || t.startsWith('[')) &&
+        t.contains('"outbounds"') &&
+        (t.contains('"protocol"') || t.contains('"vnext"') || t.contains('"servers"'));
+  }
+
+  static int _parsePort(dynamic v) {
+    if (v is num) return v.toInt();
+    return int.tryParse((v ?? '').toString()) ?? 443;
+  }
+
+  static List<ServerNode> parse(String raw, {String group = 'Xray JSON'}) {
+    final nodes = <ServerNode>[];
+    try {
+      final decoded = jsonDecode(raw);
+      final configs = <Map<String, dynamic>>[];
+      if (decoded is Map<String, dynamic>) {
+        configs.add(decoded);
+      } else if (decoded is List) {
+        for (final entry in decoded) {
+          if (entry is Map<String, dynamic>) configs.add(entry);
+        }
+      } else {
+        return nodes;
+      }
+
+      for (final cfg in configs) {
+        final outbounds = cfg['outbounds'];
+        if (outbounds is! List) continue;
+        final remarks = (cfg['remarks'] ?? '').toString().trim();
+        for (final item in outbounds) {
+          if (item is! Map<String, dynamic>) continue;
+          final proto = (item['protocol'] ?? '').toString().toLowerCase();
+          if (proto == 'freedom' ||
+              proto == 'blackhole' ||
+              proto == 'dns' ||
+              proto == 'loopback') {
+            continue;
+          }
+          final rawTag = (item['tag'] ?? '').toString().trim();
+          final tag = (remarks.isNotEmpty &&
+                  (rawTag.isEmpty || rawTag.toLowerCase() == 'proxy'))
+              ? remarks
+              : (rawTag.isNotEmpty ? rawTag : proto.toUpperCase());
+          // Skip visual section-divider entries from subscription payloads (e.g. "🔻 Свежие Резервы 🔻").
+          final lowTag = tag.toLowerCase();
+          if (tag.contains('🔻') || lowTag.contains('свежие резервы')) {
+            continue;
+          }
+          final settings = item['settings'] as Map<String, dynamic>? ?? {};
+          final stream = item['streamSettings'] as Map<String, dynamic>? ?? {};
+          final reality = stream['realitySettings'] as Map<String, dynamic>? ?? {};
+          final tls = stream['tlsSettings'] as Map<String, dynamic>? ?? {};
+          final net = (stream['network'] ?? (proto.contains('hysteria') ? 'hysteria' : 'tcp'))
+              .toString();
+          final sec = (stream['security'] ?? (proto.contains('hysteria') ? 'tls' : 'none'))
+              .toString();
+
+          String host = '';
+          int port = 443;
+          String uuidOrPass = '';
+          String flow = '';
+          String cipher = '';
+
+          if ((proto == 'vless' || proto == 'vmess') && settings['vnext'] is List) {
+            final vnext = (settings['vnext'] as List).firstOrNull as Map<String, dynamic>?;
+            if (vnext == null) continue;
+            host = (vnext['address'] ?? vnext['server'] ?? '').toString();
+            port = _parsePort(vnext['port']);
+            final user = (vnext['users'] as List?)?.firstOrNull as Map<String, dynamic>?;
+            uuidOrPass = (user?['id'] ?? '').toString();
+            flow = (user?['flow'] ?? '').toString();
+          } else if ((proto == 'trojan' || proto == 'shadowsocks' || proto.contains('hysteria')) &&
+              settings['servers'] is List) {
+            final srv = (settings['servers'] as List).firstOrNull as Map<String, dynamic>?;
+            if (srv == null) continue;
+            host = (srv['address'] ?? srv['server'] ?? '').toString();
+            port = _parsePort(srv['port']);
+            uuidOrPass = (srv['password'] ?? srv['auth'] ?? '').toString();
+            cipher = (srv['method'] ?? '').toString();
+          } else if (settings['address'] != null || settings['server'] != null) {
+            // Support Xray-core v26.x flat outbound settings format (incl. hysteria v2)
+            host = (settings['address'] ?? settings['server'] ?? '').toString();
+            port = _parsePort(settings['port']);
+            uuidOrPass = (settings['id'] ?? settings['password'] ?? settings['auth'] ?? '').toString();
+            flow = (settings['flow'] ?? '').toString();
+            cipher = (settings['method'] ?? '').toString();
+          }
+          if (host.isEmpty) continue;
+          final ws = stream['wsSettings'] as Map<String, dynamic>? ?? {};
+          final wsHeaders = ws['headers'] as Map<String, dynamic>? ?? {};
+          final grpc = stream['grpcSettings'] as Map<String, dynamic>? ?? {};
+          final xhttp = stream['xhttpSettings'] as Map<String, dynamic>? ?? {};
+          final hysteria = stream['hysteriaSettings'] as Map<String, dynamic>? ?? {};
+          if (uuidOrPass.isEmpty && hysteria['auth'] != null) {
+            uuidOrPass = hysteria['auth'].toString();
+          }
+          final rawAlpn = tls['alpn'];
+          final alpnStr = rawAlpn is List
+              ? rawAlpn.map((e) => e.toString()).join(',')
+              : (rawAlpn ?? '').toString();
+          final pathVal = (ws['path'] ?? xhttp['path'] ?? '').toString();
+          final hostHeaderVal = (ws['host'] ??
+                  wsHeaders['Host'] ??
+                  wsHeaders['host'] ??
+                  xhttp['host'] ??
+                  grpc['authority'] ??
+                  '')
+              .toString();
+          final serviceNameVal = (grpc['serviceName'] ?? '').toString();
+          final publicKey = (reality['publicKey'] ?? reality['password'] ?? '').toString();
+          _seq += 1;
+          nodes.add(
+            ServerNode(
+              id: 'xray_${DateTime.now().microsecondsSinceEpoch}_$_seq',
+              name: tag,
+              protocol: ProxyProtocol.fromString(proto),
+              host: host,
+              port: port,
+              rawUri: jsonEncode(item),
+              group: group,
+              country: _guessCountry(tag, host),
+              network: net,
+              security: sec,
+              sni: (reality['serverName'] ?? tls['serverName'] ?? '').toString(),
+              uuidOrPass: uuidOrPass,
+              flow: flow,
+              publicKey: publicKey,
+              shortId: (reality['shortId'] ?? '').toString(),
+              fingerprint: (reality['fingerprint'] ?? tls['fingerprint'] ?? 'chrome').toString(),
+              spiderX: (reality['spiderX'] ?? '').toString(),
+              path: pathVal,
+              hostHeader: hostHeaderVal,
+              serviceName: serviceNameVal,
+              alpn: alpnStr,
+              cipher: cipher,
+            ),
+          );
+        }
+      }
+    } catch (_) {}
+    return nodes;
+  }
+
+  static String _guessCountry(String name, String host) =>
+      CountryDetector.detect(name, host);
+}

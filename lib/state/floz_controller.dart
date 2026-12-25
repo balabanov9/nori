@@ -1,0 +1,1242 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../models/floz_models.dart';
+import '../services/link_parser.dart';
+import '../services/native_status_bridge.dart';
+import '../services/ping_service.dart';
+import '../services/service_checker.dart';
+import '../services/storage_service.dart';
+import '../services/subscription_service.dart';
+import '../services/xray_config.dart';
+import '../services/xray_core_client.dart';
+
+class FlozController extends ChangeNotifier {
+  FlozController({StorageService? storage, bool seedDemo = true})
+      : _storage = storage ?? StorageService(),
+        _seedDemo = seedDemo {
+    serviceResults = ServiceChecker.defaultTargets
+        .map((t) => ServiceCheckResult(target: t))
+        .toList();
+    if (seedDemo) _loadDemoData();
+  }
+
+  final StorageService _storage;
+  final bool _seedDemo;
+
+  /// Optional error hook wired by main.dart to display the Liquid Glass error reporter.
+  void Function(String source, String title, Object error, [StackTrace? stack])?
+      onErrorEvent;
+
+  List<ServerNode> servers = [];
+  List<SubscriptionInfo> subscriptions = [];
+  String? activeServerId;
+  RoutingMode routingMode = RoutingMode.rule;
+  FlozSettings settings = FlozSettings();
+  String deviceHwid = 'FLOZ-DEMO-2026-0001';
+
+  TunnelStatus status = TunnelStatus.disconnected;
+  Duration sessionDuration = Duration.zero;
+  /// Dedicated notifier so the 1s clock tick ONLY repaints the timer Text (zero full-app rebuilds!).
+  final ValueNotifier<Duration> sessionDurationNotifier = ValueNotifier(Duration.zero);
+  bool islandPermissionMissing = false;
+  bool islandSupportsNative = false;
+  bool islandCanPostPromoted = false;
+  String? islandWarning;
+  bool isPowerSaveMode = false;
+  double refreshRateHz = 0;
+  double maxRefreshRateHz = 0;
+  bool isPingingAll = false;
+  bool isImporting = false;
+  bool checkingCore = false;
+  bool isCheckingServices = false;
+  bool checksArePreviewSample = false;
+  String? lastVpnError;
+  String? exitIp;
+  DateTime? lastCheckAt;
+  String? cachedXrayJson;
+  String? customXrayJson;
+
+  bool get hasCustomXray =>
+      customXrayJson != null && customXrayJson!.trim().isNotEmpty;
+
+  XrayProbeStatus xrayStatus = const XrayProbeStatus(
+    socksUp: false,
+    httpUp: false,
+    apiUp: false,
+    label: 'Демон Xray не запущен на 127.0.0.1:10808',
+  );
+
+  late List<ServiceCheckResult> serviceResults;
+
+  Timer? _sessionTimer;
+  Timer? _connectTimer;
+  Timer? _persistTimer;
+  Timer? _restartTimer;
+  DateTime? _lastPingAt;
+
+  ServerNode? get activeServer {
+    if (servers.isEmpty) return null;
+    return servers.firstWhere(
+      (s) => s.id == activeServerId,
+      orElse: () => servers.first,
+    );
+  }
+
+  SubscriptionInfo? get primarySub =>
+      subscriptions.isEmpty ? null : subscriptions.first;
+
+  static String formatDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final s = d.inSeconds.remainder(60);
+    String p2(int n) => n.toString().padLeft(2, '0');
+    return '${p2(h)}:${p2(m)}:${p2(s)}';
+  }
+
+  String get formattedDuration => formatDuration(sessionDuration);
+
+  Map<String, String> buildSafeErrorContext() {
+    final node = activeServer;
+    return {
+      'status': status.name,
+      'routingMode': routingMode.name,
+      if (node != null) 'country': node.country,
+      if (node != null) 'protocol': node.protocol.name,
+      if (node != null) 'network': node.network,
+      if (node != null) 'security': node.security,
+      'serversCount': servers.length.toString(),
+      'subsCount': subscriptions.length.toString(),
+      'xrayReady': xrayStatus.isReady.toString(),
+      'dns': settings.dnsServer,
+      'cameraIsland': settings.cameraIslandEnabled.toString(),
+    };
+  }
+
+  void _emitError(String source, String title, Object error, [StackTrace? stack]) {
+    onErrorEvent?.call(source, title, error, stack);
+  }
+
+  String generateXrayJson({bool pretty = true, bool ignoreCustom = false}) {
+    if (!ignoreCustom && hasCustomXray) {
+      try {
+        final decoded = jsonDecode(customXrayJson!);
+        final formatted = pretty
+            ? const JsonEncoder.withIndent('  ').convert(decoded)
+            : jsonEncode(decoded);
+        cachedXrayJson = jsonEncode(decoded);
+        return formatted;
+      } catch (_) {}
+    }
+    final out = XrayConfigBuilder.buildJson(
+      active: activeServer,
+      servers: servers,
+      mode: routingMode,
+      settings: settings,
+      pretty: pretty,
+    );
+    cachedXrayJson = out;
+    return out;
+  }
+
+  void _rebuildCachedConfig() {
+    if (hasCustomXray) {
+      try {
+        cachedXrayJson = jsonEncode(jsonDecode(customXrayJson!));
+        return;
+      } catch (_) {}
+    }
+    cachedXrayJson = XrayConfigBuilder.buildJson(
+      active: activeServer,
+      servers: servers,
+      mode: routingMode,
+      settings: settings,
+      pretty: false,
+    );
+  }
+
+  /// Validates and saves a custom Xray JSON config. Returns null on success or a Russian error.
+  Future<String?> saveCustomXrayJson(String raw) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return 'Конфиг пуст — введите JSON или сбросьте к авто';
+    }
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (e) {
+      return 'Ошибка JSON: $e';
+    }
+    if (decoded is! Map<String, dynamic>) {
+      return 'Корень конфига должен быть JSON-объектом { ... }';
+    }
+    if (decoded['inbounds'] is! List || decoded['outbounds'] is! List) {
+      return 'В конфиге обязательны массивы "inbounds" и "outbounds"';
+    }
+    customXrayJson = const JsonEncoder.withIndent('  ').convert(decoded);
+    cachedXrayJson = jsonEncode(decoded);
+    try {
+      await _storage.saveCustomXray(customXrayJson);
+    } catch (_) {}
+    _restartVpnIfRunning();
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> clearCustomXrayJson() async {
+    customXrayJson = null;
+    try {
+      await _storage.saveCustomXray(null);
+    } catch (_) {}
+    _rebuildCachedConfig();
+    _restartVpnIfRunning();
+    notifyListeners();
+  }
+
+  void _scheduleRestartVpn() {
+    if (status != TunnelStatus.connected) return;
+    _restartTimer?.cancel();
+    _restartTimer = Timer(const Duration(milliseconds: 300), () {
+      _restartVpnIfRunning();
+    });
+  }
+
+  void _restartVpnIfRunning() {
+    _restartTimer?.cancel();
+    if (status == TunnelStatus.connected) {
+      final node = activeServer;
+      if (NativeStatusBridge.isSupported && node != null && !node.isDemo) {
+        NativeStatusBridge.startVpn(
+          configJson: cachedXrayJson ?? generateXrayJson(pretty: false),
+          country: node.country,
+          nodeName: node.name,
+          nodeId: node.id,
+          socksPort: settings.socksPort,
+          startedAtMs:
+              DateTime.now().millisecondsSinceEpoch - sessionDuration.inMilliseconds,
+          islandEnabled: true,
+          tunMode: settings.tunMode,
+          disallowedApps: settings.disallowedApps,
+        );
+      }
+    }
+  }
+
+  void _loadDemoData() {
+    const gb = 1024 * 1024 * 1024;
+    servers = [
+      ServerNode(
+        id: 'demo_fi',
+        name: 'Финляндия · Хельсинки',
+        protocol: ProxyProtocol.vless,
+        host: 'fi-hel.demo.invalid',
+        port: 443,
+        rawUri: 'vless://demo@fi-hel.demo.invalid:443?security=reality&flow=xtls-rprx-vision#FI',
+        group: 'Nori Demo',
+        country: 'FI',
+        network: 'tcp',
+        security: 'reality',
+        sni: 'example.com',
+        flow: 'xtls-rprx-vision',
+        fingerprint: 'chrome',
+        pingMs: 31,
+        isDemo: true,
+      ),
+      ServerNode(
+        id: 'demo_nl',
+        name: 'Нидерланды · Амстердам',
+        protocol: ProxyProtocol.vless,
+        host: 'nl-ams.demo.invalid',
+        port: 443,
+        rawUri: 'vless://demo@nl-ams.demo.invalid:443?security=reality&flow=xtls-rprx-vision#NL',
+        group: 'Nori Demo',
+        country: 'NL',
+        network: 'tcp',
+        security: 'reality',
+        sni: 'example.com',
+        flow: 'xtls-rprx-vision',
+        fingerprint: 'chrome',
+        pingMs: 42,
+        isDemo: true,
+      ),
+      ServerNode(
+        id: 'demo_de',
+        name: 'Германия · Франкфурт',
+        protocol: ProxyProtocol.vless,
+        host: 'de-fra.demo.invalid',
+        port: 443,
+        rawUri: 'vless://demo@de-fra.demo.invalid:443?security=reality&type=xhttp#DE',
+        group: 'Nori Demo',
+        country: 'DE',
+        network: 'xhttp',
+        security: 'reality',
+        pingMs: 51,
+        isDemo: true,
+      ),
+      ServerNode(
+        id: 'demo_se',
+        name: 'Швеция · Стокгольм',
+        protocol: ProxyProtocol.trojan,
+        host: 'se-sto.demo.invalid',
+        port: 443,
+        rawUri: 'trojan://demo@se-sto.demo.invalid:443#SE',
+        group: 'Nori Demo',
+        country: 'SE',
+        network: 'grpc',
+        security: 'tls',
+        pingMs: 64,
+        isDemo: true,
+      ),
+      ServerNode(
+        id: 'demo_obh',
+        name: 'Обход · Мобильный LTE',
+        protocol: ProxyProtocol.vless,
+        host: 'ru-bypass.demo.invalid',
+        port: 443,
+        rawUri: 'vless://demo@ru-bypass.demo.invalid:443?security=reality#RU',
+        group: 'Nori Demo',
+        country: 'RU',
+        network: 'tcp',
+        security: 'reality',
+        pingMs: 24,
+        isDemo: true,
+      ),
+      ServerNode(
+        id: 'demo_jp',
+        name: 'Япония · Токио',
+        protocol: ProxyProtocol.vmess,
+        host: 'jp-tyo.demo.invalid',
+        port: 443,
+        rawUri: 'vmess://demo',
+        group: 'Nori Demo',
+        country: 'JP',
+        network: 'ws',
+        security: 'tls',
+        pingMs: 218,
+        isDemo: true,
+      ),
+    ];
+    subscriptions = [
+      SubscriptionInfo(
+        id: 'sub_demo',
+        name: 'Nori Demo',
+        url: 'https://flozvpn.org/sub/demo',
+        updatedAt: DateTime.now(),
+        count: servers.length,
+        usedBytes: 642 * gb,
+        totalBytes: 2048 * gb,
+        expireAt: DateTime.now().add(const Duration(days: 24)),
+        isDemo: true,
+      ),
+    ];
+    activeServerId = servers.first.id;
+    _rebuildCachedConfig();
+  }
+
+  /// Populates illustrative sample states for screenshot previews ONLY.
+  void loadSampleCheckPreview() {
+    checksArePreviewSample = true;
+    exitIp = 'демо · NL';
+    lastCheckAt = DateTime.now();
+    final samples = <String, (ProbeState, int?, int?, String)>{
+      'youtube': (ProbeState.ok, 68, 204, '204 · пример (Xray)'),
+      'telegram': (ProbeState.ok, 54, 200, '200 · пример (Xray)'),
+      'instagram': (ProbeState.ok, 118, 200, '200 · пример (Xray)'),
+      'discord': (ProbeState.ok, 91, 200, '200 · пример (Xray)'),
+      'chatgpt': (ProbeState.ok, 142, 200, '200 · пример (Xray)'),
+      'google': (ProbeState.ok, 46, 204, '204 · пример (Xray)'),
+      'x': (ProbeState.slow, 980, 200, '200 · медленно (пример)'),
+      'yandex': (ProbeState.ok, 19, 204, '204 · напрямую РФ (пример)'),
+    };
+    for (final r in serviceResults) {
+      final s = samples[r.target.id];
+      if (s != null) {
+        r.state = s.$1;
+        r.latencyMs = s.$2;
+        r.statusCode = s.$3;
+        r.detail = s.$4;
+        r.viaProxy = !r.target.expectDirect;
+        r.isDemo = true;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Strict dedup key: only collapses genuinely identical entries (so distinct Reality/CDN
+  /// routes sharing the same host/port/UUID/SNI with different name/publicKey/shortId stay visible).
+  static String _serverDedupKey(ServerNode s) => [
+        s.name.trim().toLowerCase(),
+        s.protocol.name,
+        s.host.trim().toLowerCase(),
+        s.port.toString(),
+        s.uuidOrPass.trim(),
+        s.network.trim().toLowerCase(),
+        s.security.trim().toLowerCase(),
+        s.sni.trim().toLowerCase(),
+        s.path.trim(),
+        s.hostHeader.trim().toLowerCase(),
+        s.serviceName.trim(),
+        s.flow.trim().toLowerCase(),
+        s.publicKey.trim(),
+        s.shortId.trim(),
+        s.alpn.trim().toLowerCase(),
+        s.cipher.trim().toLowerCase(),
+      ].join('|');
+
+  /// Removes exact duplicate server entries (preserving measured pingMs & activeServerId).
+  /// Returns the number of removed duplicates.
+  int _dedupeServers() {
+    if (servers.length <= 1) return 0;
+    final seen = <String, ServerNode>{};
+    final result = <ServerNode>[];
+    var removed = 0;
+    for (final s in servers) {
+      final key = _serverDedupKey(s);
+      final existing = seen[key];
+      if (existing == null) {
+        seen[key] = s;
+        result.add(s);
+      } else {
+        removed += 1;
+        if ((existing.pingMs == null || existing.pingMs! <= 0) &&
+            s.pingMs != null &&
+            s.pingMs! > 0) {
+          existing.pingMs = s.pingMs;
+        }
+        if (activeServerId == s.id) {
+          activeServerId = existing.id;
+        }
+      }
+    }
+    if (removed > 0) {
+      servers = result;
+      for (final sub in subscriptions) {
+        final cnt = servers.where((x) => x.group == sub.name).length;
+        if (cnt > 0) sub.count = cnt;
+      }
+    }
+    return removed;
+  }
+
+  /// Eliminates orphaned subscription servers left behind when a subscription card
+  /// was deleted in an older build (preserves manually pasted keys in "Вручную").
+  int _sweepOrphanServers() {
+    if (servers.isEmpty || subscriptions.isNotEmpty) return 0;
+    final before = servers.length;
+    servers.removeWhere((s) => s.isDemo || s.group.trim().toLowerCase() != 'вручную');
+    final removed = before - servers.length;
+    if (removed > 0) {
+      if (servers.isEmpty || !servers.any((s) => s.id == activeServerId)) {
+        activeServerId = servers.isEmpty ? null : servers.first.id;
+      }
+    }
+    return removed;
+  }
+
+  Future<void> init() async {
+    try {
+      final snap = await _storage.loadOrCreate();
+      deviceHwid = snap.hwid;
+      customXrayJson = snap.customXrayJson;
+      if (snap.servers.isNotEmpty) {
+        servers = snap.servers;
+        subscriptions = snap.subscriptions;
+        activeServerId = snap.activeId;
+        routingMode = snap.mode;
+        settings = snap.settings;
+        final orphans = _sweepOrphanServers();
+        final dupes = _dedupeServers();
+        _rebuildCachedConfig();
+        if (orphans > 0 || dupes > 0) await _persist();
+      } else if (_seedDemo) {
+        _loadDemoData();
+        await _persist();
+      }
+    } catch (_) {}
+    notifyListeners();
+    checkXrayCore();
+    refreshIslandPermission();
+    refreshDisplayPerf();
+    NativeStatusBridge.listenVpnState(_applyNativeSnapshot);
+    await syncNativeVpnState();
+    NativeStatusBridge.requestNotificationPermission();
+  }
+
+  void _applyNativeSnapshot(NativeVpnSnapshot snap) {
+    final state = snap.state;
+    if (state == 'island_warn') {
+      islandWarning = snap.error;
+      islandPermissionMissing = true;
+      notifyListeners();
+      return;
+    }
+    if (state == 'connecting') {
+      lastVpnError = null;
+      islandWarning = null;
+      status = TunnelStatus.connecting;
+      if (snap.nodeId.isNotEmpty && servers.any((s) => s.id == snap.nodeId)) {
+        activeServerId = snap.nodeId;
+      }
+      notifyListeners();
+      return;
+    }
+    if (snap.running || state == 'connected') {
+      final wasConnected = status == TunnelStatus.connected;
+      lastVpnError = null;
+      status = TunnelStatus.connected;
+      if (snap.nodeId.isNotEmpty && servers.any((s) => s.id == snap.nodeId)) {
+        activeServerId = snap.nodeId;
+      }
+      final elapsed = snap.startedAtMs > 0
+          ? Duration(
+              milliseconds: (DateTime.now().millisecondsSinceEpoch - snap.startedAtMs)
+                  .clamp(0, 86400 * 365 * 1000),
+            )
+          : sessionDuration;
+      if (!wasConnected || (elapsed - sessionDuration).abs() >= const Duration(seconds: 2)) {
+        _startSessionTimer(initial: elapsed);
+      }
+      notifyListeners();
+      if (!wasConnected) {
+        refreshIslandPermission();
+        checkXrayCore().then((_) {
+          if (settings.autoCheckOnConnect) checkAllServices();
+        });
+      }
+      return;
+    }
+    // Disconnected or error from native service
+    final node = activeServer;
+    final isDemoRunning = status == TunnelStatus.connected && node != null && node.isDemo;
+    if (!isDemoRunning) {
+      _sessionTimer?.cancel();
+      sessionDuration = Duration.zero;
+      sessionDurationNotifier.value = Duration.zero;
+      status = TunnelStatus.disconnected;
+      if (state == 'error' && snap.error != null && snap.error!.isNotEmpty) {
+        lastVpnError = snap.error;
+        _emitError('xray', 'Сбой туннеля Xray', snap.error!);
+      }
+      checkXrayCore();
+      notifyListeners();
+    }
+  }
+
+  /// Syncs UI tunnel state & elapsed clock from the live Android VpnService.
+  /// Fixes UI showing "Не подключено" after minimizing or Activity recreation.
+  Future<void> syncNativeVpnState() async {
+    if (!NativeStatusBridge.isSupported) return;
+    final snap = await NativeStatusBridge.getVpnState();
+    if (snap == null) return;
+    if (snap.running || snap.state == 'connected' || snap.state == 'connecting') {
+      _applyNativeSnapshot(snap);
+    } else if (status != TunnelStatus.disconnected) {
+      final node = activeServer;
+      if (node == null || !node.isDemo) {
+        _sessionTimer?.cancel();
+        sessionDuration = Duration.zero;
+        sessionDurationNotifier.value = Duration.zero;
+        status = TunnelStatus.disconnected;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> refreshDisplayPerf() async {
+    if (!NativeStatusBridge.isSupported) return;
+    final perf = await NativeStatusBridge.getDisplayPerfInfo();
+    if (perf == null) return;
+    if (perf.isPowerSaveMode != isPowerSaveMode ||
+        (perf.refreshRate - refreshRateHz).abs() > 1 ||
+        (perf.maxRefreshRate - maxRefreshRateHz).abs() > 1) {
+      isPowerSaveMode = perf.isPowerSaveMode;
+      refreshRateHz = perf.refreshRate;
+      maxRefreshRateHz = perf.maxRefreshRate;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshIslandPermission() async {
+    if (!NativeStatusBridge.isSupported) return;
+    final st = await NativeStatusBridge.getIslandStatus();
+    if (st == null) return;
+    if (st.supportsNative != islandSupportsNative ||
+        st.canPostPromoted != islandCanPostPromoted ||
+        islandPermissionMissing) {
+      islandPermissionMissing = false;
+      islandSupportsNative = st.supportsNative;
+      islandCanPostPromoted = st.canPostPromoted;
+      notifyListeners();
+    }
+  }
+
+  void _startSessionTimer({Duration initial = Duration.zero}) {
+    sessionDuration = initial;
+    sessionDurationNotifier.value = initial;
+    _sessionTimer?.cancel();
+    _sessionTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      sessionDuration += const Duration(seconds: 1);
+      // Zero full-app rebuilds — updates ONLY the timer Text widget!
+      sessionDurationNotifier.value = sessionDuration;
+    });
+  }
+
+  Future<void> _persist() async {
+    _persistTimer?.cancel();
+    try {
+      await _storage.save(
+        servers: servers,
+        subscriptions: subscriptions,
+        activeId: activeServerId,
+        mode: routingMode,
+        settings: settings,
+      );
+    } catch (_) {}
+  }
+
+  /// Debounces JSON serialization & disk writes off the tap frame for instant UI feedback.
+  void _schedulePersist() {
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(milliseconds: 180), () {
+      _persist();
+    });
+  }
+
+  void _haptic() {
+    if (settings.haptics) HapticFeedback.lightImpact();
+  }
+
+  XrayCoreClient get _core => XrayCoreClient(
+        socksPort: settings.socksPort,
+        httpPort: settings.httpPort,
+        apiPort: settings.apiPort,
+      );
+
+  Future<String> checkXrayCore() async {
+    checkingCore = true;
+    notifyListeners();
+    xrayStatus = await _core.probe();
+    checkingCore = false;
+    notifyListeners();
+    return xrayStatus.label;
+  }
+
+  static bool _isBypassNode(ServerNode s) {
+    if (s.country == 'RU') return true;
+    final n = s.name.toLowerCase();
+    return n.contains('обход') ||
+        n.contains('bypass') ||
+        n.contains('whitelist') ||
+        n.contains('белый') ||
+        n.contains('белые списки') ||
+        n.contains('все операторы') ||
+        n.contains('сфо') ||
+        n.contains('резерв');
+  }
+
+  /// Picks the lowest-latency reachable server (prefers non-RU / non-bypass nodes).
+  /// Returns null when no server has a valid positive RTT (never picks `н/д`).
+  ServerNode? pickFastestNode() {
+    final valid = servers
+        .where((s) => s.pingMs != null && s.pingMs! > 0 && s.pingMs! < 5000)
+        .toList();
+    if (valid.isEmpty) return null;
+    final primary = valid.where((s) => !_isBypassNode(s)).toList();
+    final pool = primary.isNotEmpty ? primary : valid;
+    pool.sort((a, b) => a.pingMs!.compareTo(b.pingMs!));
+    return pool.first;
+  }
+
+  /// Enables auto-pick and immediately measures/selects the fastest reachable server.
+  Future<void> enableAutoPickAndSelect() async {
+    settings.autoPickFastest = true;
+    final hasFreshPrimary = _lastPingAt != null &&
+        DateTime.now().difference(_lastPingAt!) < const Duration(minutes: 10) &&
+        servers.any(
+          (s) =>
+              !_isBypassNode(s) &&
+              s.pingMs != null &&
+              s.pingMs! > 0 &&
+              s.pingMs! < 5000,
+        );
+    if (!hasFreshPrimary && status == TunnelStatus.disconnected && servers.isNotEmpty) {
+      notifyListeners();
+      await pingAll();
+      return;
+    }
+    final best = pickFastestNode();
+    if (best != null && best.id != activeServerId) {
+      activeServerId = best.id;
+      _rebuildCachedConfig();
+      _restartVpnIfRunning();
+    }
+    _schedulePersist();
+    notifyListeners();
+  }
+
+  void selectServer(String id) {
+    activeServerId = id;
+    // Remember manual user choice — stop auto-picking fastest on next connect
+    settings.autoPickFastest = false;
+    _rebuildCachedConfig();
+    _haptic();
+    _schedulePersist();
+    _restartVpnIfRunning();
+    notifyListeners();
+  }
+
+  void setRoutingMode(RoutingMode mode) {
+    if (routingMode == mode) return;
+    routingMode = mode;
+    _rebuildCachedConfig();
+    _haptic();
+    _schedulePersist();
+    _scheduleRestartVpn();
+    notifyListeners();
+  }
+
+  void toggleConnect() {
+    _toggleConnectAsync();
+  }
+
+  Future<void> _toggleConnectAsync() async {
+    _haptic();
+    _connectTimer?.cancel();
+    lastVpnError = null;
+    if (status == TunnelStatus.connected || status == TunnelStatus.connecting) {
+      _sessionTimer?.cancel();
+      sessionDuration = Duration.zero;
+      sessionDurationNotifier.value = Duration.zero;
+      status = TunnelStatus.disconnected;
+      if (NativeStatusBridge.isSupported) {
+        NativeStatusBridge.stopVpn();
+      }
+      notifyListeners();
+      return;
+    }
+    final node = activeServer;
+    if (node == null) return;
+
+    // Fast-connect: run real Xray URL-test if pings are missing OR older than 10 minutes
+    final prevId = activeServerId;
+    var target = node;
+    if (settings.autoPickFastest) {
+      final hasFreshPing = !isPingingAll &&
+          _lastPingAt != null &&
+          DateTime.now().difference(_lastPingAt!) < const Duration(minutes: 10) &&
+          servers.any(
+            (s) => !_isBypassNode(s) && s.pingMs != null && s.pingMs! > 0 && s.pingMs! < 5000,
+          );
+      if (isPingingAll) {
+        status = TunnelStatus.connecting;
+        notifyListeners();
+        final deadline = DateTime.now().add(const Duration(seconds: 16));
+        while (isPingingAll && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          if (status != TunnelStatus.connecting) return;
+        }
+      } else if (!hasFreshPing &&
+          NativeStatusBridge.isSupported &&
+          !node.isDemo &&
+          servers.length > 1) {
+        status = TunnelStatus.connecting;
+        notifyListeners();
+        await pingAll().timeout(const Duration(seconds: 16), onTimeout: () {});
+        // Abort cleanly if user pressed disconnect while probing
+        if (status != TunnelStatus.connecting) return;
+      }
+      final best = pickFastestNode();
+      if (best != null) {
+        activeServerId = best.id;
+        target = best;
+        if (best.id != prevId) {
+          _rebuildCachedConfig();
+          _schedulePersist();
+        }
+      } else if (NativeStatusBridge.isSupported &&
+          !node.isDemo &&
+          servers.length > 1) {
+        status = TunnelStatus.disconnected;
+        lastVpnError =
+            'Ни один сервер не отвечает (н/д). Проверь сеть или выбери локацию вручную.';
+        notifyListeners();
+        return;
+      }
+    }
+    final configJson = (prevId == activeServerId && cachedXrayJson != null)
+        ? cachedXrayJson!
+        : generateXrayJson(pretty: false);
+
+    // Real embedded Xray-core + hev-socks5-tunnel on Android for non-demo nodes
+    if (NativeStatusBridge.isSupported && !target.isDemo) {
+      status = TunnelStatus.connecting;
+      notifyListeners();
+      NativeStatusBridge.startVpn(
+        configJson: configJson,
+        country: target.country,
+        nodeName: target.name,
+        nodeId: target.id,
+        socksPort: settings.socksPort,
+        startedAtMs: DateTime.now().millisecondsSinceEpoch,
+        islandEnabled: true,
+        tunMode: settings.tunMode,
+        disallowedApps: settings.disallowedApps,
+      ).then((res) {
+        if (res.startsWith('error:')) {
+          status = TunnelStatus.disconnected;
+          final msg = res.substring(6);
+          lastVpnError = msg;
+          _emitError('xray', 'Не удалось запустить VPN', msg);
+          notifyListeners();
+        }
+      });
+      return;
+    }
+
+    // Demo / Web preview flow
+    if (NativeStatusBridge.isSupported && target.isDemo) {
+      lastVpnError = 'Демо-сервер: добавьте подписку через «+» для реального VPN';
+    }
+    status = TunnelStatus.connecting;
+    notifyListeners();
+    final delay = settings.tcpFastOpen ? 260 : 520;
+    _connectTimer = Timer(Duration(milliseconds: delay), () {
+      status = TunnelStatus.connected;
+      _startSessionTimer();
+      notifyListeners();
+      if (settings.autoCheckOnConnect && xrayStatus.isReady) {
+        checkAllServices();
+      }
+    });
+  }
+
+  /// Runs real HTTP reachability checks against YouTube, Telegram, Instagram,
+  /// Discord, ChatGPT, Google, X, and Yandex (direct RU).
+  Future<void> checkAllServices() async {
+    if (isCheckingServices) return;
+    isCheckingServices = true;
+    checksArePreviewSample = false;
+    xrayStatus = await _core.probe();
+    final proxyPort = xrayStatus.httpUp ? settings.httpPort : null;
+
+    for (final r in serviceResults) {
+      r.state = ProbeState.checking;
+      r.detail = proxyPort != null ? 'Проверка через Xray...' : 'Прямая проверка...';
+      r.isDemo = false;
+    }
+    notifyListeners();
+
+    try {
+      final ipFuture = ServiceChecker.fetchExitIp(httpProxyPort: proxyPort);
+      var lastUiTick = DateTime.now();
+      await Future.wait(
+        List.generate(serviceResults.length, (i) async {
+          final target = serviceResults[i].target;
+          final useProxy = target.expectDirect ? null : proxyPort;
+          serviceResults[i] = await ServiceChecker.checkOne(
+            target,
+            httpProxyPort: useProxy,
+          );
+          final now = DateTime.now();
+          if (now.difference(lastUiTick) >= const Duration(milliseconds: 160)) {
+            lastUiTick = now;
+            notifyListeners();
+          }
+        }),
+      );
+      exitIp = await ipFuture;
+      lastCheckAt = DateTime.now();
+    } finally {
+      isCheckingServices = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> checkSingleService(String id) async {
+    final idx = serviceResults.indexWhere((r) => r.target.id == id);
+    if (idx < 0) return;
+    checksArePreviewSample = false;
+    final proxyPort = xrayStatus.httpUp ? settings.httpPort : null;
+    final target = serviceResults[idx].target;
+    serviceResults[idx].state = ProbeState.checking;
+    serviceResults[idx].detail = 'Проверка...';
+    serviceResults[idx].isDemo = false;
+    notifyListeners();
+    serviceResults[idx] = await ServiceChecker.checkOne(
+      target,
+      httpProxyPort: target.expectDirect ? null : proxyPort,
+    );
+    lastCheckAt = DateTime.now();
+    notifyListeners();
+  }
+
+  Future<String> importInput(
+    String raw, {
+    String? customName,
+    bool allowCustomKeys = false,
+  }) async {
+    final text = raw.trim();
+    if (text.isEmpty) {
+      return allowCustomKeys
+          ? 'Вставьте ссылку https://, ключ vless:// или Xray JSON'
+          : 'Вставьте ссылку подписки из @Flozvpnbot (начинается с https://)';
+    }
+    if (!allowCustomKeys &&
+        !(text.startsWith('https://') || text.startsWith('http://'))) {
+      return 'Вставьте ссылку подписки из @Flozvpnbot (начинается с https://)';
+    }
+    isImporting = true;
+    notifyListeners();
+    try {
+      if (text.startsWith('https://') || text.startsWith('http://')) {
+        final hasCustomName = customName?.trim().isNotEmpty ?? false;
+        final groupName = hasCustomName
+            ? customName!.trim()
+            : (Uri.tryParse(text)?.host ?? 'Nori');
+        final res = await SubscriptionService.fetch(
+          text,
+          group: groupName,
+          hwid: deviceHwid,
+          sendHwid: settings.sendHwid,
+          preferGroup: hasCustomName,
+        );
+        final resolvedName = hasCustomName
+            ? customName!.trim()
+            : (res.profileTitle ?? groupName);
+        if (res.nodes.isEmpty) {
+          return 'Подписка загружена, но серверы (Xray JSON / VLESS / VMess / Trojan / SS / HY2) не найдены';
+        }
+        final oldGroupNames = subscriptions
+            .where((s) => s.url.trim() == text)
+            .map((s) => s.name)
+            .toSet();
+        servers.removeWhere(
+          (s) => s.isDemo || s.group == resolvedName || oldGroupNames.contains(s.group),
+        );
+        servers.addAll(res.nodes);
+        _dedupeServers();
+        subscriptions.removeWhere((s) => s.isDemo || s.url.trim() == text || s.name == resolvedName);
+        final finalCount = servers.where((s) => s.group == resolvedName).length;
+        subscriptions.insert(
+          0,
+          SubscriptionInfo(
+            id: 'sub_${DateTime.now().microsecondsSinceEpoch}',
+            name: resolvedName,
+            url: text,
+            updatedAt: DateTime.now(),
+            count: finalCount > 0 ? finalCount : res.nodes.length,
+            usedBytes: res.usedBytes,
+            totalBytes: res.totalBytes,
+            expireAt: res.expireAt,
+          ),
+        );
+        final firstInGroup = servers.firstWhere(
+          (s) => s.group == resolvedName,
+          orElse: () => servers.first,
+        );
+        activeServerId = firstInGroup.id;
+        _rebuildCachedConfig();
+        await _persist();
+        return 'Импортировано локаций: ${finalCount > 0 ? finalCount : res.nodes.length}';
+      } else {
+        // Always tag manual raw-link imports as "Вручную" so orphan cleanup never drops them.
+        final parsed = LinkParser.parseMany(text, group: 'Вручную');
+        if (parsed.isEmpty) {
+          return 'Формат не распознан. Поддерживаются Xray JSON, vless, vmess, trojan, ss, hy2.';
+        }
+        final beforeCount = servers.length;
+        servers.insertAll(0, parsed);
+        _dedupeServers();
+        final added = servers.length - beforeCount;
+        activeServerId = servers.first.id;
+        _rebuildCachedConfig();
+        await _persist();
+        return added > 0
+            ? 'Добавлено локаций: $added'
+            : 'Эти локации уже добавлены (дубликаты пропущены)';
+      }
+    } catch (e, st) {
+      _emitError('subscription', 'Ошибка загрузки подписки', e, st);
+      return 'Ошибка импорта: $e';
+    } finally {
+      isImporting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String> refreshSubscription(SubscriptionInfo sub) async {
+    if (sub.isDemo) {
+      return 'Это демо-подписка — добавьте свою ссылку из @Flozvpnbot';
+    }
+    return importInput(sub.url, customName: sub.name);
+  }
+
+  void deleteServer(String id) {
+    servers.removeWhere((s) => s.id == id);
+    if (activeServerId == id) {
+      activeServerId = servers.isEmpty ? null : servers.first.id;
+    }
+    for (final sub in subscriptions) {
+      sub.count = servers.where((x) => x.group == sub.name).length;
+    }
+    _rebuildCachedConfig();
+    _persist();
+    notifyListeners();
+  }
+
+  /// Removes all servers (and stops the active tunnel if running).
+  Future<void> clearAllServers() async {
+    if (status != TunnelStatus.disconnected) {
+      _sessionTimer?.cancel();
+      _connectTimer?.cancel();
+      _restartTimer?.cancel();
+      sessionDuration = Duration.zero;
+      sessionDurationNotifier.value = Duration.zero;
+      status = TunnelStatus.disconnected;
+      if (NativeStatusBridge.isSupported) {
+        NativeStatusBridge.stopVpn();
+      }
+    }
+    servers.clear();
+    subscriptions.clear();
+    activeServerId = null;
+    lastVpnError = null;
+    _rebuildCachedConfig();
+    await _persist();
+    notifyListeners();
+  }
+
+  /// Removes a subscription and all of its server nodes cleanly (including orphaned
+  /// nodes from older versions whose group differed from the subscription's current title).
+  /// Preserves manually pasted keys ("Вручную") and stops VPN if the active node is removed.
+  Future<void> deleteSubscription(SubscriptionInfo sub) async {
+    final targetName = sub.name.trim().toLowerCase();
+    final targetHost = Uri.tryParse(sub.url.trim())?.host.trim().toLowerCase() ?? '';
+    subscriptions.removeWhere(
+      (x) => x.id == sub.id || (sub.url.trim().isNotEmpty && x.url.trim() == sub.url.trim()),
+    );
+    final remainingNames = subscriptions.map((x) => x.name.trim().toLowerCase()).toSet();
+
+    final removedIds = servers.where((s) {
+      final g = s.group.trim().toLowerCase();
+      if (sub.isDemo && s.isDemo) return true;
+      if (targetName.isNotEmpty && g == targetName) return true;
+      if (targetHost.isNotEmpty && g == targetHost) return true;
+      // Clean orphaned subscription nodes (e.g. after profile-title rename in older versions),
+      // while preserving keys pasted manually by the user ("Вручную").
+      if (g != 'вручную' && !remainingNames.contains(g)) return true;
+      return false;
+    }).map((s) => s.id).toSet();
+
+    final activeRemoved = activeServerId != null && removedIds.contains(activeServerId);
+    servers.removeWhere((s) => removedIds.contains(s.id));
+    if (subscriptions.isEmpty && servers.every((s) => s.isDemo)) {
+      servers.clear();
+    }
+    if (activeRemoved || servers.isEmpty || !servers.any((s) => s.id == activeServerId)) {
+      if (status != TunnelStatus.disconnected) {
+        _sessionTimer?.cancel();
+        _connectTimer?.cancel();
+        _restartTimer?.cancel();
+        sessionDuration = Duration.zero;
+        sessionDurationNotifier.value = Duration.zero;
+        status = TunnelStatus.disconnected;
+        if (NativeStatusBridge.isSupported) {
+          NativeStatusBridge.stopVpn();
+        }
+      }
+      activeServerId = servers.isEmpty ? null : servers.first.id;
+      lastVpnError = null;
+    }
+    _rebuildCachedConfig();
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> pingOne(ServerNode node, {bool notify = true, bool save = true}) async {
+    if (node.isDemo) {
+      node.pingMs = null;
+      if (notify) notifyListeners();
+      await Future<void>.delayed(const Duration(milliseconds: 420));
+      node.pingMs = 24 + (node.hashCode.abs() % 64);
+      if (notify) notifyListeners();
+      return;
+    }
+    node.pingMs = null;
+    if (notify) notifyListeners();
+    if (NativeStatusBridge.isSupported) {
+      final res = await NativeStatusBridge.urlTestNodes([
+        {
+          'id': node.id,
+          'outboundJson': XrayConfigBuilder.buildOutboundJson(node, settings),
+        },
+      ]);
+      if (res != null && res.containsKey(node.id)) {
+        node.pingMs = res[node.id];
+      } else {
+        node.pingMs = await PingService.tcpPing(node.host, node.port);
+      }
+    } else {
+      node.pingMs = await PingService.tcpPing(node.host, node.port);
+    }
+    if (save) await _persist();
+    if (notify) notifyListeners();
+  }
+
+  /// Measures REAL end-to-end latency (gstatic generate_204) via temporary embedded libxray.so
+  /// for all protocols (incl. Hysteria2 UDP/QUIC, xHTTP, gRPC, WS, Reality, Trojan).
+  /// Falls back to TCP ping on Web/tests or if the embedded test binary cannot start.
+  Future<void> pingAll() async {
+    if (isPingingAll || servers.isEmpty) return;
+    isPingingAll = true;
+    // Reset pingMs so every server row plays its spinning animation during URL-test!
+    for (final node in servers) {
+      node.pingMs = null;
+    }
+    notifyListeners();
+    try {
+      final realNodes = servers.where((s) => !s.isDemo).toList();
+      Map<String, int>? xrayResults;
+      if (NativeStatusBridge.isSupported && realNodes.isNotEmpty) {
+        final payload = realNodes
+            .map((s) => {
+                  'id': s.id,
+                  'outboundJson': XrayConfigBuilder.buildOutboundJson(s, settings),
+                })
+            .toList();
+        xrayResults = await NativeStatusBridge.urlTestNodes(payload, timeoutMs: 5000);
+      }
+
+      if (xrayResults != null) {
+        for (final node in realNodes) {
+          node.pingMs = xrayResults[node.id] ?? -1;
+        }
+        // Any demo nodes (if mixed) keep demo ping behavior
+        for (final node in servers.where((s) => s.isDemo)) {
+          node.pingMs = 24 + (node.hashCode.abs() % 64);
+        }
+      } else {
+        var lastUiTick = DateTime.now();
+        await Future.wait(servers.map((node) async {
+          if (node.isDemo) {
+            await Future<void>.delayed(const Duration(milliseconds: 220));
+            node.pingMs = 24 + (node.hashCode.abs() % 64);
+          } else {
+            node.pingMs = await PingService.tcpPing(node.host, node.port);
+          }
+          final now = DateTime.now();
+          if (now.difference(lastUiTick) >= const Duration(milliseconds: 180)) {
+            lastUiTick = now;
+            notifyListeners();
+          }
+        }));
+      }
+
+      _lastPingAt = DateTime.now();
+      if (settings.autoPickFastest && status == TunnelStatus.disconnected) {
+        final best = pickFastestNode();
+        if (best != null && best.id != activeServerId) {
+          activeServerId = best.id;
+          _rebuildCachedConfig();
+        }
+      }
+      await _persist();
+    } finally {
+      isPingingAll = false;
+      notifyListeners();
+    }
+  }
+
+  void updateSettings(void Function(FlozSettings s) mutate) {
+    final prevCfg = cachedXrayJson;
+    final prevTun = settings.tunMode;
+    final prevApps = settings.disallowedApps.join(',');
+    mutate(settings);
+    _rebuildCachedConfig();
+    _schedulePersist();
+    if (prevCfg != cachedXrayJson ||
+        prevTun != settings.tunMode ||
+        prevApps != settings.disallowedApps.join(',')) {
+      _scheduleRestartVpn();
+    }
+    notifyListeners();
+  }
+
+  void addBypassDomain(String domain) {
+    var d = domain.trim().toLowerCase();
+    if (d.isEmpty) return;
+    // Normalize URLs / wildcards / www / trailing slashes into clean Xray domain tokens
+    d = d.replaceFirst(RegExp(r'^https?://'), '');
+    final slashIdx = d.indexOf('/');
+    if (slashIdx != -1) d = d.substring(0, slashIdx);
+    final qIdx = d.indexOf('?');
+    if (qIdx != -1) d = d.substring(0, qIdx);
+    final hIdx = d.indexOf('#');
+    if (hIdx != -1) d = d.substring(0, hIdx);
+    final colonIdx = d.indexOf(':');
+    if (colonIdx != -1) d = d.substring(0, colonIdx);
+    d = d.replaceFirst(RegExp(r'^\*\.'), '').replaceAll(RegExp(r'^\.+|\.+$'), '');
+    if (d.startsWith('www.') && d.substring(4).contains('.')) {
+      d = d.substring(4);
+    }
+    if (d.isEmpty || d.contains(' ') || !d.contains('.') || settings.bypassDomains.contains(d)) {
+      return;
+    }
+    settings.bypassDomains.add(d);
+    _rebuildCachedConfig();
+    _schedulePersist();
+    _scheduleRestartVpn();
+    notifyListeners();
+  }
+
+  void removeBypassDomain(String domain) {
+    settings.bypassDomains.remove(domain);
+    _rebuildCachedConfig();
+    _schedulePersist();
+    _scheduleRestartVpn();
+    notifyListeners();
+  }
+
+  Future<void> resetDemoData() async {
+    _sessionTimer?.cancel();
+    _connectTimer?.cancel();
+    _persistTimer?.cancel();
+    status = TunnelStatus.disconnected;
+    sessionDuration = Duration.zero;
+    routingMode = RoutingMode.rule;
+    settings = FlozSettings();
+    lastVpnError = null;
+    checksArePreviewSample = false;
+    exitIp = null;
+    lastCheckAt = null;
+    serviceResults = ServiceChecker.defaultTargets
+        .map((t) => ServiceCheckResult(target: t))
+        .toList();
+    servers = [];
+    subscriptions = [];
+    activeServerId = null;
+    customXrayJson = null;
+    await _storage.clearAll();
+    if (_seedDemo) {
+      _loadDemoData();
+      await _persist();
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _sessionTimer?.cancel();
+    _connectTimer?.cancel();
+    _restartTimer?.cancel();
+    if (_persistTimer?.isActive ?? false) {
+      _persistTimer?.cancel();
+      _persist();
+    }
+    sessionDurationNotifier.dispose();
+    super.dispose();
+  }
+}

@@ -1,0 +1,343 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+class NativeVpnSnapshot {
+  const NativeVpnSnapshot({
+    required this.running,
+    required this.state,
+    this.startedAtMs = 0,
+    this.country = '',
+    this.nodeName = '',
+    this.nodeId = '',
+    this.error,
+  });
+
+  final bool running;
+  final String state;
+  final int startedAtMs;
+  final String country;
+  final String nodeName;
+  final String nodeId;
+  final String? error;
+
+  factory NativeVpnSnapshot.fromMap(Map<dynamic, dynamic>? raw) {
+    if (raw == null) {
+      return const NativeVpnSnapshot(running: false, state: 'disconnected');
+    }
+    return NativeVpnSnapshot(
+      running: raw['running'] == true,
+      state: raw['state']?.toString() ?? 'disconnected',
+      startedAtMs: (raw['startedAtMs'] as num?)?.toInt() ?? 0,
+      country: raw['country']?.toString() ?? '',
+      nodeName: raw['nodeName']?.toString() ?? '',
+      nodeId: raw['nodeId']?.toString() ?? '',
+      error: raw['error']?.toString(),
+    );
+  }
+}
+
+class IslandStatus {
+  const IslandStatus({
+    required this.apiLevel,
+    required this.supportsNative,
+    required this.canPostPromoted,
+    required this.hasOverlay,
+    this.liveUpdateStatus = '',
+  });
+
+  final int apiLevel;
+  final bool supportsNative;
+  final bool canPostPromoted;
+  final bool hasOverlay;
+  final String liveUpdateStatus;
+
+  /// True when the OS can display the status bar / Origin Island capsule with NO overlay permission.
+  bool get worksWithoutOverlay => supportsNative && canPostPromoted;
+}
+
+class DisplayPerfInfo {
+  const DisplayPerfInfo({
+    required this.isPowerSaveMode,
+    required this.refreshRate,
+    required this.maxRefreshRate,
+  });
+
+  final bool isPowerSaveMode;
+  final double refreshRate;
+  final double maxRefreshRate;
+}
+
+/// Bridge to Android native FlozVpnService (embedded XTLS/Xray-core +
+/// hev-socks5-tunnel VpnService + monochrome F status icon + camera island + OTA installer).
+/// Safely no-ops on Web, Linux, and widget tests.
+class NativeStatusBridge {
+  static const _channel = MethodChannel('org.flozvpn/native_status');
+
+  static bool get isSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  static void listenVpnState(void Function(NativeVpnSnapshot snap) onState) {
+    if (!isSupported) return;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onVpnStateChanged') {
+        final args = call.arguments as Map<dynamic, dynamic>?;
+        onState(NativeVpnSnapshot.fromMap(args));
+      } else if (call.method == 'onDisconnectTap') {
+        onState(const NativeVpnSnapshot(running: false, state: 'disconnected'));
+      }
+    });
+  }
+
+  static Future<String> startVpn({
+    required String configJson,
+    required String country,
+    required String nodeName,
+    String nodeId = '',
+    required int socksPort,
+    required int startedAtMs,
+    required bool islandEnabled,
+    bool tunMode = true,
+    List<String> disallowedApps = const [],
+  }) async {
+    if (!isSupported) return 'unsupported';
+    try {
+      return await _channel.invokeMethod<String>('startVpn', {
+            'configJson': configJson,
+            'country': country,
+            'nodeName': nodeName,
+            'nodeId': nodeId,
+            'socksPort': socksPort,
+            'mtu': 1500,
+            'startedAtMs': startedAtMs,
+            'islandEnabled': true,
+            'tunMode': tunMode,
+            'disallowedApps': disallowedApps.join(','),
+          }) ??
+          'started';
+    } catch (e) {
+      return 'error:$e';
+    }
+  }
+
+  static Future<void> stopVpn() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('stopVpn');
+    } catch (_) {}
+  }
+
+  static Future<bool> isVpnRunning() async {
+    if (!isSupported) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isVpnRunning') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<NativeVpnSnapshot?> getVpnState() async {
+    if (!isSupported) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getVpnState');
+      return NativeVpnSnapshot.fromMap(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<DisplayPerfInfo?> getDisplayPerfInfo() async {
+    if (!isSupported) return null;
+    try {
+      final raw =
+          await _channel.invokeMethod<Map<dynamic, dynamic>>('getDisplayPerfInfo');
+      if (raw == null) return null;
+      return DisplayPerfInfo(
+        isPowerSaveMode: raw['isPowerSaveMode'] == true,
+        refreshRate: (raw['refreshRate'] as num?)?.toDouble() ?? 60.0,
+        maxRefreshRate: (raw['maxRefreshRate'] as num?)?.toDouble() ?? 60.0,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> setIslandEnabled(bool enabled) async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('setIslandEnabled', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  static Future<bool> hasOverlayPermission() async {
+    if (!isSupported) return false;
+    try {
+      return await _channel.invokeMethod<bool>('hasOverlayPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<IslandStatus?> getIslandStatus() async {
+    if (!isSupported) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getIslandStatus');
+      if (raw == null) return null;
+      return IslandStatus(
+        apiLevel: (raw['apiLevel'] as num?)?.toInt() ?? 0,
+        supportsNative: raw['supportsNative'] == true,
+        canPostPromoted: raw['canPostPromoted'] == true,
+        hasOverlay: raw['hasOverlay'] == true,
+        liveUpdateStatus: raw['liveUpdateStatus']?.toString() ?? '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> openPromotedSettings() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('openPromotedSettings');
+    } catch (_) {}
+  }
+
+  static Future<void> openNotificationSettings() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('openNotificationSettings');
+    } catch (_) {}
+  }
+
+  static Future<void> requestOverlayPermission() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('requestOverlayPermission');
+    } catch (_) {}
+  }
+
+  static Future<void> openAppInfoSettings() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('openAppInfoSettings');
+    } catch (_) {}
+  }
+
+  static Future<void> openBatterySettings() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('openBatterySettings');
+    } catch (_) {}
+  }
+
+  /// Lists launchable apps on Android (no QUERY_ALL_PACKAGES required).
+  static Future<List<Map<String, String>>> getInstalledApps() async {
+    if (!isSupported) return const [];
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('getInstalledApps');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map((m) => {
+                'name': (m['name'] ?? '').toString(),
+                'packageName': (m['packageName'] ?? '').toString(),
+              })
+          .where((m) => m['packageName']!.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> setPushEnabled(bool enabled) async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('setPushEnabled', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  static Future<void> markAnnouncementSeen(String id) async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('markAnnouncementSeen', {'id': id});
+    } catch (_) {}
+  }
+
+  static Future<void> checkAnnouncementsNow() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('checkAnnouncementsNow');
+    } catch (_) {}
+  }
+
+  static Future<void> requestNotificationPermission() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('requestNotificationPermission');
+    } catch (_) {}
+  }
+
+  /// Real end-to-end URL-test (gstatic generate_204) via temporary embedded libxray.so.
+  /// Returns null on unsupported platforms or if the test core failed to start.
+  static Future<Map<String, int>?> urlTestNodes(
+    List<Map<String, String>> nodes, {
+    int timeoutMs = 3500,
+    String url = 'https://www.gstatic.com/generate_204',
+  }) async {
+    if (!isSupported || nodes.isEmpty) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'urlTestNodes',
+        {
+          'nodes': nodes,
+          'timeoutMs': timeoutMs,
+          'url': url,
+        },
+      );
+      if (raw == null) return null;
+      final out = <String, int>{};
+      raw.forEach((k, v) {
+        if (v is num) out[k.toString()] = v.toInt();
+      });
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> getUpdatesCacheDir() async {
+    if (!isSupported) return null;
+    try {
+      return await _channel.invokeMethod<String>('getUpdatesCacheDir');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String> installApk({
+    required String path,
+    String expectedSha256 = '',
+  }) async {
+    if (!isSupported) return 'unsupported';
+    try {
+      return await _channel.invokeMethod<String>('installApk', {
+            'path': path,
+            'expectedSha256': expectedSha256,
+          }) ??
+          'error:empty';
+    } catch (e) {
+      return 'error:$e';
+    }
+  }
+
+  /// Safe hardware/OS metadata for crash diagnostics (no IMEI, serials, or keys).
+  static Future<Map<String, String>> getDeviceInfo() async {
+    if (!isSupported) return const {};
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getDeviceInfo');
+      if (raw == null) return const {};
+      return raw.map((k, v) => MapEntry(k.toString(), (v ?? '').toString()));
+    } catch (_) {
+      return const {};
+    }
+  }
+}
