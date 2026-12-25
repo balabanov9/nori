@@ -234,6 +234,17 @@ class XrayConfigBuilder {
         : jsonEncode(config);
   }
 
+  static String _extractQueryParam(ServerNode node, String key) {
+    final uri = Uri.tryParse(node.rawUri);
+    if (uri == null) return '';
+    return (uri.queryParameters[key] ?? '').trim();
+  }
+
+  static String _extractVlessEncryption(ServerNode node) {
+    final enc = _extractQueryParam(node, 'encryption');
+    return enc.isNotEmpty ? enc : 'none';
+  }
+
   static Map<String, String> _extractTlsPins(ServerNode node) {
     String pcs = '';
     String vcn = '';
@@ -359,6 +370,7 @@ class XrayConfigBuilder {
         'publicKey': node.publicKey,
         'shortId': node.shortId,
         if (node.spiderX.isNotEmpty) 'spiderX': node.spiderX,
+        if (_extractQueryParam(node, 'pqv').isNotEmpty) 'mldsa65Verify': _extractQueryParam(node, 'pqv'),
       };
     } else if (sec == 'tls') {
       streamSettings['tlsSettings'] = {
@@ -417,7 +429,7 @@ class XrayConfigBuilder {
             'address': node.host,
             'port': node.port,
             'id': node.uuidOrPass,
-            'encryption': 'none',
+            'encryption': _extractVlessEncryption(node),
             if (node.flow.isNotEmpty) 'flow': node.flow,
           },
           'streamSettings': streamSettings,

@@ -80,8 +80,8 @@ class UpdateManifest {
   /// Sample matching the exact API JSON contract (used ONLY inside hidden Dev Menu or `?preview=update`).
   factory UpdateManifest.previewSample() => const UpdateManifest(
         enabled: true,
-        version: '1.0.9',
-        versionCode: 10,
+        version: '1.0.10',
+        versionCode: 11,
         sizeLabel: '24.9 МБ',
         sizeBytes: 24900000,
         title: 'Доступно обновление',

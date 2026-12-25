@@ -34,6 +34,7 @@ class FlozController extends ChangeNotifier {
   List<ServerNode> servers = [];
   List<SubscriptionInfo> subscriptions = [];
   String? activeServerId;
+  String? selectedSubscriptionId;
   RoutingMode routingMode = RoutingMode.rule;
   FlozSettings settings = FlozSettings();
   String deviceHwid = 'NORI-DEMO-2026-0001';
@@ -88,6 +89,11 @@ class FlozController extends ChangeNotifier {
 
   SubscriptionInfo? get primarySub {
     if (subscriptions.isEmpty) return null;
+    if (selectedSubscriptionId != null) {
+      for (final s in subscriptions) {
+        if (s.id == selectedSubscriptionId) return s;
+      }
+    }
     final grp = activeServer?.group;
     if (grp != null && grp.isNotEmpty) {
       for (final s in subscriptions) {
@@ -113,21 +119,26 @@ class FlozController extends ChangeNotifier {
     return scoped.isNotEmpty ? scoped : servers;
   }
 
+  /// Switches the viewed subscription (Home quota card + Locations list) WITHOUT
+  /// abruptly disconnecting or hijacking the currently running VPN tunnel.
   void selectSubscription(String subId) {
     final idx = subscriptions.indexWhere((s) => s.id == subId);
     if (idx < 0) return;
-    final sub = subscriptions[idx];
-    final matching = servers.where((s) => s.group == sub.name).toList();
-    if (matching.isNotEmpty) {
-      final reachable = matching.where((s) => (s.pingMs ?? 0) > 0).toList()
-        ..sort((a, b) => (a.pingMs ?? 99999).compareTo(b.pingMs ?? 99999));
-      final target = reachable.isNotEmpty ? reachable.first : matching.first;
-      _lastPingAt = null;
-      selectServer(target.id);
-    } else {
-      _haptic();
-      notifyListeners();
+    selectedSubscriptionId = subId;
+    _lastPingAt = null;
+    if (status == TunnelStatus.disconnected) {
+      final sub = subscriptions[idx];
+      final matching = servers.where((s) => s.group == sub.name).toList();
+      if (matching.isNotEmpty) {
+        final reachable = matching.where((s) => (s.pingMs ?? 0) > 0).toList()
+          ..sort((a, b) => (a.pingMs ?? 99999).compareTo(b.pingMs ?? 99999));
+        activeServerId = (reachable.isNotEmpty ? reachable.first : matching.first).id;
+        _rebuildCachedConfig();
+        _schedulePersist();
+      }
     }
+    _haptic();
+    notifyListeners();
   }
 
   static String formatDuration(Duration d) {
@@ -961,10 +972,12 @@ class FlozController extends ChangeNotifier {
         _dedupeServers();
         subscriptions.removeWhere((s) => s.isDemo || s.url.trim() == text || s.name == resolvedName);
         final finalCount = servers.where((s) => s.group == resolvedName).length;
+        final newSubId = 'sub_${DateTime.now().microsecondsSinceEpoch}';
+        selectedSubscriptionId = newSubId;
         subscriptions.insert(
           0,
           SubscriptionInfo(
-            id: 'sub_${DateTime.now().microsecondsSinceEpoch}',
+            id: newSubId,
             name: resolvedName,
             url: text,
             updatedAt: DateTime.now(),

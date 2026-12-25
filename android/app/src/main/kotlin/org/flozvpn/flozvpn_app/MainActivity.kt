@@ -314,6 +314,29 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "getSubscriptionDeviceInfo" -> {
+                    val rawId = try {
+                        Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    val make = (Build.MANUFACTURER ?: "").trim()
+                    val model = (Build.MODEL ?: "").trim()
+                    val prettyModel = if (model.startsWith(make, ignoreCase = true)) {
+                        model
+                    } else {
+                        "$make $model".trim()
+                    }
+                    result.success(
+                        mapOf(
+                            "deviceOs" to "Android",
+                            "osVersion" to (Build.VERSION.RELEASE ?: ""),
+                            "deviceModel" to prettyModel.ifEmpty { "Android" },
+                            "androidId" to rawId,
+                        ),
+                    )
+                }
+
                 "getInstalledApps" -> {
                     Thread {
                         val apps = try {
@@ -447,7 +470,7 @@ class MainActivity : FlutterActivity() {
                     }.start()
                 }
 
-                "getSubscriptionDeviceInfo" -> {
+                "getDeviceInfo" -> {
                     val abis = Build.SUPPORTED_ABIS.joinToString(", ")
                     val perf = readDisplayPerf()
                     result.success(
