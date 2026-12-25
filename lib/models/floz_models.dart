@@ -212,6 +212,7 @@ class SubscriptionInfo {
     this.usedBytes = 0,
     this.totalBytes = 0,
     this.expireAt,
+    this.announce = '',
     this.isDemo = false,
   });
 
@@ -223,6 +224,7 @@ class SubscriptionInfo {
   int usedBytes;
   int totalBytes;
   DateTime? expireAt;
+  String announce;
   bool isDemo;
 
   double get usageRatio {
@@ -247,6 +249,7 @@ class SubscriptionInfo {
         'usedBytes': usedBytes,
         'totalBytes': totalBytes,
         'expireAt': expireAt?.toIso8601String(),
+        'announce': announce,
         'isDemo': isDemo,
       };
 
@@ -261,6 +264,7 @@ class SubscriptionInfo {
         usedBytes: (json['usedBytes'] as num?)?.toInt() ?? 0,
         totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
         expireAt: DateTime.tryParse(json['expireAt'] as String? ?? ''),
+        announce: json['announce'] as String? ?? '',
         isDemo: json['isDemo'] as bool? ?? false,
       );
 }

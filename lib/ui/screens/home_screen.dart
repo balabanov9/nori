@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/floz_models.dart';
 import '../../state/floz_controller.dart';
@@ -102,29 +103,75 @@ class HomeScreen extends StatelessWidget {
 
             if (sub != null) ...[
               const SizedBox(height: 14),
-              LiquidGlass(
-                borderRadius: 18,
-                blur: 20,
-                tint: const Color(0x1E25352E),
-                tintBottom: const Color(0x10131C18),
-                rimColor: const Color(0x38FFFFFF),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            sub.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+              PressScale(
+                scale: 0.985,
+                onTap: (ctrl.subscriptions.length >= 2 || sub.announce.isNotEmpty)
+                    ? () => _showSubscriptionSwitcher(context, ctrl)
+                    : null,
+                child: LiquidGlass(
+                  borderRadius: 18,
+                  blur: 20,
+                  tint: const Color(0x1E152236),
+                  tintBottom: const Color(0x120A1220),
+                  rimColor: const Color(0x38FFFFFF),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              sub.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
+                          if (ctrl.subscriptions.length >= 2) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: FlozColors.mint.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: FlozColors.mint.withValues(alpha: 0.28),
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${ctrl.primarySubIndex + 1}/${ctrl.subscriptions.length}',
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: FlozColors.mintSoft,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                  const Icon(
+                                    Icons.unfold_more_rounded,
+                                    size: 12,
+                                    color: FlozColors.mintSoft,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ] else if (sub.announce.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 14,
+                              color: FlozColors.mintSoft.withValues(alpha: 0.8),
+                            ),
+                          ],
+                          const Spacer(),
+                          const SizedBox(width: 8),
                         if (sub.totalBytes > 0)
                           Text(
                             sub.usedBytes >= sub.totalBytes
@@ -205,7 +252,8 @@ class HomeScreen extends StatelessWidget {
                         ],
                       ),
                     ],
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -502,6 +550,254 @@ class _QuickChip extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+
+Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl) async {
+  HapticFeedback.selectionClick();
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    barrierColor: const Color(0xB303060C),
+    builder: (ctx) {
+      final bottomPad = MediaQuery.paddingOf(ctx).bottom;
+      final activeId = ctrl.primarySub?.id;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(12, 0, 12, 14 + bottomPad),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+          ),
+          child: LiquidGlass(
+            borderRadius: 30,
+            enableBlur: false,
+            shadow: false,
+            tint: const Color(0xF0112035),
+            tintBottom: const Color(0xF707101C),
+            rimColor: const Color(0x48FFFFFF),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: const Color(0x3DFFFFFF),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Ваши подписки',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    Text(
+                      '${ctrl.subscriptions.length}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: FlozColors.secondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: ctrl.subscriptions.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 9),
+                    itemBuilder: (_, i) {
+                      final s = ctrl.subscriptions[i];
+                      final selected = s.id == activeId;
+                      final nodeCount = ctrl.servers.where((n) => n.group == s.name).length;
+                      final quotaText = s.totalBytes > 0
+                          ? (s.usedBytes >= s.totalBytes
+                              ? 'Лимит исчерпан'
+                              : '${SubscriptionInfo.formatBytes(s.usedBytes)} / ${SubscriptionInfo.formatBytes(s.totalBytes)}')
+                          : (s.usedBytes > 0
+                              ? 'Безлимит · ${SubscriptionInfo.formatBytes(s.usedBytes)}'
+                              : 'Безлимит');
+                      return PressScale(
+                        scale: 0.985,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          ctrl.selectSubscription(s.id);
+                          Navigator.of(ctx).pop();
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          padding: const EdgeInsets.fromLTRB(13, 12, 12, 12),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(18),
+                            color: selected
+                                ? FlozColors.mint.withValues(alpha: 0.13)
+                                : const Color(0x12FFFFFF),
+                            border: Border.all(
+                              color: selected
+                                  ? FlozColors.mint.withValues(alpha: 0.45)
+                                  : const Color(0x22FFFFFF),
+                              width: selected ? 1.1 : 0.8,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      s.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: FlozColors.ink,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  _SubAppleCheck(checked: selected),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      '$quotaText · $nodeCount серв.',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: FlozColors.secondary,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ),
+                                  if (s.expireAt != null) ...[
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'до ${s.expireAt!.day.toString().padLeft(2, '0')}.${s.expireAt!.month.toString().padLeft(2, '0')}',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: FlozColors.mintSoft,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (s.totalBytes > 0) ...[
+                                const SizedBox(height: 7),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    value: s.usageRatio,
+                                    minHeight: 3.5,
+                                    backgroundColor: const Color(0x1AFFFFFF),
+                                    color: s.usageRatio >= 0.95
+                                        ? FlozColors.coral
+                                        : s.usageRatio >= 0.80
+                                            ? FlozColors.amber
+                                            : FlozColors.mint,
+                                  ),
+                                ),
+                              ],
+                              if (s.announce.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(11),
+                                    color: const Color(0x16FFFFFF),
+                                  ),
+                                  child: Text(
+                                    s.announce,
+                                    maxLines: 4,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: FlozColors.mintSoft,
+                                      height: 1.32,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _SubAppleCheck extends StatelessWidget {
+  const _SubAppleCheck({required this.checked});
+
+  final bool checked;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: checked
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF7DD3FC),
+                  FlozColors.mint,
+                  Color(0xFF0284C7),
+                ],
+              )
+            : null,
+        color: checked ? null : const Color(0x0DFFFFFF),
+        border: Border.all(
+          color: checked ? const Color(0x88BAE6FD) : const Color(0x42FFFFFF),
+          width: checked ? 1.1 : 1.4,
+        ),
+      ),
+      alignment: Alignment.center,
+      child: AnimatedScale(
+        scale: checked ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 200),
+        curve: checked ? Curves.easeOutBack : Curves.easeInCubic,
+        child: const Icon(
+          Icons.check_rounded,
+          size: 14,
+          color: Color(0xFF041320),
+        ),
+      ),
     );
   }
 }

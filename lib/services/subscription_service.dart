@@ -14,6 +14,7 @@ class SubscriptionResult {
     required this.totalBytes,
     required this.expireAt,
     this.profileTitle,
+    this.announce = '',
   });
 
   final List<ServerNode> nodes;
@@ -21,9 +22,23 @@ class SubscriptionResult {
   final int totalBytes;
   final DateTime? expireAt;
   final String? profileTitle;
+  final String announce;
 }
 
 class SubscriptionService {
+  static String _decodeHeaderText(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.toLowerCase().startsWith('base64:')) {
+      try {
+        final b64 = trimmed.substring(7).trim();
+        final padded = b64 + '=' * ((4 - b64.length % 4) % 4);
+        return utf8.decode(base64Decode(padded), allowMalformed: true).trim();
+      } catch (_) {}
+    }
+    return trimmed;
+  }
+
   static String? _decodeProfileTitle(Map<String, String> headers) {
     final raw = headers['profile-title']?.trim() ?? '';
     if (raw.isNotEmpty) {
@@ -107,6 +122,7 @@ class SubscriptionService {
     }
 
     final profileTitle = _decodeProfileTitle(res.headers);
+    final announce = _decodeHeaderText(res.headers['announce'] ?? '');
     final effectiveGroup = (preferGroup && group.trim().isNotEmpty)
         ? group.trim()
         : (profileTitle ?? group);
@@ -117,6 +133,7 @@ class SubscriptionService {
       totalBytes: total,
       expireAt: expireAt,
       profileTitle: profileTitle,
+      announce: announce,
     );
   }
 }

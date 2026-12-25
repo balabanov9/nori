@@ -86,8 +86,39 @@ class FlozController extends ChangeNotifier {
     );
   }
 
-  SubscriptionInfo? get primarySub =>
-      subscriptions.isEmpty ? null : subscriptions.first;
+  SubscriptionInfo? get primarySub {
+    if (subscriptions.isEmpty) return null;
+    final grp = activeServer?.group;
+    if (grp != null && grp.isNotEmpty) {
+      for (final s in subscriptions) {
+        if (s.name == grp) return s;
+      }
+    }
+    return subscriptions.first;
+  }
+
+  int get primarySubIndex {
+    final sub = primarySub;
+    if (sub == null) return 0;
+    final i = subscriptions.indexWhere((s) => s.id == sub.id);
+    return i >= 0 ? i : 0;
+  }
+
+  void selectSubscription(String subId) {
+    final idx = subscriptions.indexWhere((s) => s.id == subId);
+    if (idx < 0) return;
+    final sub = subscriptions[idx];
+    final matching = servers.where((s) => s.group == sub.name).toList();
+    if (matching.isNotEmpty) {
+      final reachable = matching.where((s) => (s.pingMs ?? 0) > 0).toList()
+        ..sort((a, b) => (a.pingMs ?? 99999).compareTo(b.pingMs ?? 99999));
+      final target = reachable.isNotEmpty ? reachable.first : matching.first;
+      selectServer(target.id);
+    } else {
+      _haptic();
+      notifyListeners();
+    }
+  }
 
   static String formatDuration(Duration d) {
     final h = d.inHours;
@@ -931,6 +962,7 @@ class FlozController extends ChangeNotifier {
             usedBytes: res.usedBytes,
             totalBytes: res.totalBytes,
             expireAt: res.expireAt,
+            announce: res.announce,
           ),
         );
         final firstInGroup = servers.firstWhere(
