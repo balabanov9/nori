@@ -1,11 +1,11 @@
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
-
 import '../models/floz_models.dart';
 import 'error_reporter.dart';
 import 'link_parser.dart';
 import 'native_status_bridge.dart';
+import 'smart_http_stub.dart'
+    if (dart.library.io) 'smart_http_io.dart' as smart_http;
 
 class SubscriptionResult {
   SubscriptionResult({
@@ -63,14 +63,16 @@ class SubscriptionService {
     return null;
   }
 
-  /// Fetches a FlozVPN / Xray / VLESS subscription URL.
-  /// Reads profile-title + subscription-userinfo headers and sends X-HWID when enabled.
+  /// Fetches an Xray / VLESS subscription URL.
+  /// Routes through Xray's local HTTP proxy automatically when Android VPN is active
+  /// (with direct fallback), reads `profile-title` + `subscription-userinfo`, and sends HWID headers.
   static Future<SubscriptionResult> fetch(
     String url, {
     required String group,
     required String hwid,
     bool sendHwid = true,
     bool preferGroup = false,
+    int httpProxyPort = 10809,
   }) async {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
@@ -98,9 +100,12 @@ class SubscriptionService {
       if (sendHwid && deviceModel.isNotEmpty) 'x-device-model': deviceModel,
     };
 
-    final res = await http
-        .get(uri, headers: headers)
-        .timeout(const Duration(seconds: 12));
+    final res = await smart_http.smartGetResponseImpl(
+      uri,
+      headers: headers,
+      timeout: const Duration(seconds: 15),
+      httpProxyPort: httpProxyPort,
+    );
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('Сервер ответил HTTP ${res.statusCode}');
     }

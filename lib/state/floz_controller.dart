@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/floz_models.dart';
 import '../services/auto_select_engine.dart';
+import '../services/error_reporter.dart';
 import '../services/link_parser.dart';
 import '../services/device_vault.dart';
 import '../services/nori_crypto_link.dart';
@@ -543,6 +544,7 @@ class FlozController extends ChangeNotifier {
         activeServerId = snap.activeId;
         routingMode = snap.mode;
         settings = snap.settings;
+        ErrorReportService.instance.httpProxyPort = settings.httpPort;
         final orphans = _sweepOrphanServers();
         final dupes = _dedupeServers();
         _rebuildCachedConfig();
@@ -605,6 +607,11 @@ class FlozController extends ChangeNotifier {
       if (!wasConnected) {
         refreshIslandPermission();
         checkXrayCore().then((_) {
+          if (ErrorReportService.instance.queuedCount > 0) {
+            unawaited(
+              ErrorReportService.instance.flushQueue(httpProxyPort: settings.httpPort),
+            );
+          }
           if (settings.autoCheckOnConnect) checkAllServices();
         });
       }
@@ -1197,6 +1204,7 @@ class FlozController extends ChangeNotifier {
           hwid: deviceHwid,
           sendHwid: settings.sendHwid,
           preferGroup: hasCustomName,
+          httpProxyPort: settings.httpPort,
         );
         if (refreshOf != null && !subscriptions.contains(refreshOf)) {
           return 'Подписка уже обновлена или удалена';
@@ -1578,6 +1586,7 @@ class FlozController extends ChangeNotifier {
     final prevTun = settings.tunMode;
     final prevApps = settings.disallowedApps.join(',');
     mutate(settings);
+    ErrorReportService.instance.httpProxyPort = settings.httpPort;
     _rebuildCachedConfig();
     _schedulePersist();
     if (prevCfg != cachedXrayJson ||

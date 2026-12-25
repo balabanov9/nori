@@ -2,16 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'native_status_bridge.dart';
+import 'smart_http_stub.dart'
+    if (dart.library.io) 'smart_http_io.dart' as smart_http;
 
 /// Single source of truth for app version & company info across UI and crash reports.
 class FlozAppInfo {
   static const String appName = 'Nori';
-  static const String version = '1.0.19';
-  static const int buildNumber = 20;
+  static const String version = '1.0.20';
+  static const int buildNumber = 21;
   static const String coreVersion = 'Xray 26.12.22';
   static const String companyName = 'Nori Contributors';
   static const String companyNumber = 'MIT';
@@ -249,6 +250,7 @@ class ErrorReportService extends ChangeNotifier {
   static const int _maxQueue = 20;
 
   String endpoint = defaultEndpoint;
+  int httpProxyPort = 10809;
   bool promptEnabled = true;
   bool devModeEnabled = false;
   bool isModalOpen = false;
@@ -349,7 +351,11 @@ class ErrorReportService extends ChangeNotifier {
     return info;
   }
 
-  Future<ErrorSendResult> sendReport(ErrorReportDraft draft) async {
+  Future<ErrorSendResult> sendReport(
+    ErrorReportDraft draft, {
+    int? httpProxyPort,
+  }) async {
+    final proxyPort = httpProxyPort ?? this.httpProxyPort;
     _isSendingInternal = true;
     final payloadJson = jsonEncode(draft.toJson());
     try {
@@ -362,20 +368,20 @@ class ErrorReportService extends ChangeNotifier {
           statusMessage: 'Некорректный адрес сервера — сохранено на устройстве',
         );
       }
-      final res = await http
-          .post(
-            uri,
-            headers: const {
-              'Content-Type': 'application/json; charset=utf-8',
-              'X-Nori-Client': 'nori/${FlozAppInfo.version}',
-            },
-            body: payloadJson,
-          )
-          .timeout(const Duration(seconds: 5));
+      final res = await smart_http.smartPostResponseImpl(
+        uri,
+        headers: const {
+          'Content-Type': 'application/json; charset=utf-8',
+          'X-Nori-Client': 'nori/${FlozAppInfo.version}',
+        },
+        body: payloadJson,
+        timeout: const Duration(seconds: 10),
+        httpProxyPort: proxyPort,
+      );
       if (res.statusCode >= 200 && res.statusCode < 300) {
         String? rid;
         try {
-          final map = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+          final map = jsonDecode(res.body) as Map<String, dynamic>;
           rid = map['id']?.toString();
         } catch (_) {}
         return ErrorSendResult(
@@ -418,8 +424,9 @@ class ErrorReportService extends ChangeNotifier {
   }
 
   /// Silently tries sending locally queued offline reports without popping dialogs.
-  Future<int> flushQueue() async {
+  Future<int> flushQueue({int? httpProxyPort}) async {
     if (_isSendingInternal) return 0;
+    final proxyPort = httpProxyPort ?? this.httpProxyPort;
     _isSendingInternal = true;
     var sent = 0;
     try {
@@ -436,16 +443,16 @@ class ErrorReportService extends ChangeNotifier {
       final remaining = <String>[];
       for (final item in list) {
         try {
-          final res = await http
-              .post(
-                uri,
-                headers: const {
-                  'Content-Type': 'application/json; charset=utf-8',
-                  'X-Nori-Client': 'nori/${FlozAppInfo.version}',
-                },
-                body: item,
-              )
-              .timeout(const Duration(seconds: 4));
+          final res = await smart_http.smartPostResponseImpl(
+            uri,
+            headers: const {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Nori-Client': 'nori/${FlozAppInfo.version}',
+            },
+            body: item,
+            timeout: const Duration(seconds: 8),
+            httpProxyPort: proxyPort,
+          );
           if (res.statusCode >= 200 && res.statusCode < 300) {
             sent++;
           } else {

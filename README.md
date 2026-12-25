@@ -8,7 +8,7 @@
 *Apple iOS 26 Liquid Glass · Deep Sapphire × Ice Cyan · Xray-core v26.12.22*
 
 <p>
-  <a href="https://github.com/balabanov9/nori/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.19-10B981?style=flat-square" alt="Release v1.0.19" /></a>
+  <a href="https://github.com/balabanov9/nori/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.20-10B981?style=flat-square" alt="Release v1.0.20" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-38BDF8?style=flat-square" alt="License MIT" /></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(arm64--v8a)-0284C7?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/iOS-15%2B%20(PacketTunnel)-1E293B?style=flat-square&logo=apple&logoColor=white" alt="iOS 15+" />
