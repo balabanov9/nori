@@ -394,7 +394,8 @@ class _LocationsScreenState extends State<LocationsScreen> {
   @override
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
-    final filtered = widget.ctrl.servers.where((s) {
+    final scopedServers = widget.ctrl.visibleServers;
+    final filtered = scopedServers.where((s) {
       if (q.isEmpty) return true;
       return s.name.toLowerCase().contains(q) ||
           s.country.toLowerCase().contains(q);
@@ -474,7 +475,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                     _SubscriptionCard(sub: sub, ctrl: widget.ctrl),
                   ],
                   const SizedBox(height: 20),
-                  if (widget.ctrl.servers.isNotEmpty)
+                  if (scopedServers.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
                       child: Row(
@@ -498,7 +499,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
                                   context: context,
                                   title: 'Очистить список?',
                                   message:
-                                      'Все локации (${widget.ctrl.servers.length}) будут удалены с устройства.',
+                                      'Все локации (${scopedServers.length}) будут удалены с устройства.',
                                   secondaryLabel: 'Отмена',
                                   secondaryValue: false,
                                   primaryLabel: 'Удалить',

@@ -104,6 +104,15 @@ class FlozController extends ChangeNotifier {
     return i >= 0 ? i : 0;
   }
 
+  /// Servers belonging to the currently active subscription (+ manual imports if any).
+  /// Prevents servers from inactive subscriptions from mixing into Locations, pings, or auto-pick.
+  List<ServerNode> get visibleServers {
+    final sub = primarySub;
+    if (sub == null) return servers;
+    final scoped = servers.where((x) => x.group == sub.name || x.group == 'Вручную').toList();
+    return scoped.isNotEmpty ? scoped : servers;
+  }
+
   void selectSubscription(String subId) {
     final idx = subscriptions.indexWhere((s) => s.id == subId);
     if (idx < 0) return;
@@ -113,6 +122,7 @@ class FlozController extends ChangeNotifier {
       final reachable = matching.where((s) => (s.pingMs ?? 0) > 0).toList()
         ..sort((a, b) => (a.pingMs ?? 99999).compareTo(b.pingMs ?? 99999));
       final target = reachable.isNotEmpty ? reachable.first : matching.first;
+      _lastPingAt = null;
       selectServer(target.id);
     } else {
       _haptic();
@@ -425,7 +435,7 @@ class FlozController extends ChangeNotifier {
     final result = <ServerNode>[];
     var removed = 0;
     for (final s in servers) {
-      final key = _serverDedupKey(s);
+      final key = '${s.group}|${_serverDedupKey(s)}';
       final existing = seen[key];
       if (existing == null) {
         seen[key] = s;
@@ -671,7 +681,7 @@ class FlozController extends ChangeNotifier {
   /// Picks the lowest-latency reachable server (prefers non-RU / non-bypass nodes).
   /// Returns null when no server has a valid positive RTT (never picks `н/д`).
   ServerNode? pickFastestNode() {
-    final valid = servers
+    final valid = visibleServers
         .where((s) => s.pingMs != null && s.pingMs! > 0 && s.pingMs! < 5000)
         .toList();
     if (valid.isEmpty) return null;
@@ -686,14 +696,14 @@ class FlozController extends ChangeNotifier {
     settings.autoPickFastest = true;
     final hasFreshPrimary = _lastPingAt != null &&
         DateTime.now().difference(_lastPingAt!) < const Duration(minutes: 10) &&
-        servers.any(
+        visibleServers.any(
           (s) =>
               !_isBypassNode(s) &&
               s.pingMs != null &&
               s.pingMs! > 0 &&
               s.pingMs! < 5000,
         );
-    if (!hasFreshPrimary && status == TunnelStatus.disconnected && servers.isNotEmpty) {
+    if (!hasFreshPrimary && status == TunnelStatus.disconnected && visibleServers.isNotEmpty) {
       notifyListeners();
       await pingAll();
       return;
@@ -970,6 +980,7 @@ class FlozController extends ChangeNotifier {
           orElse: () => servers.first,
         );
         activeServerId = firstInGroup.id;
+        _lastPingAt = null;
         _rebuildCachedConfig();
         await _persist();
         return 'Импортировано локаций: ${finalCount > 0 ? finalCount : res.nodes.length}';
@@ -1122,15 +1133,16 @@ class FlozController extends ChangeNotifier {
   /// for all protocols (incl. Hysteria2 UDP/QUIC, xHTTP, gRPC, WS, Reality, Trojan).
   /// Falls back to TCP ping on Web/tests or if the embedded test binary cannot start.
   Future<void> pingAll() async {
-    if (isPingingAll || servers.isEmpty) return;
+    final target = visibleServers;
+    if (isPingingAll || target.isEmpty) return;
     isPingingAll = true;
-    // Reset pingMs so every server row plays its spinning animation during URL-test!
-    for (final node in servers) {
+    // Reset pingMs so every visible server row plays its spinning animation during URL-test!
+    for (final node in target) {
       node.pingMs = null;
     }
     notifyListeners();
     try {
-      final realNodes = servers.where((s) => !s.isDemo).toList();
+      final realNodes = target.where((s) => !s.isDemo).toList();
       Map<String, int>? xrayResults;
       if (NativeStatusBridge.isSupported && realNodes.isNotEmpty) {
         final payload = realNodes
@@ -1147,12 +1159,12 @@ class FlozController extends ChangeNotifier {
           node.pingMs = xrayResults[node.id] ?? -1;
         }
         // Any demo nodes (if mixed) keep demo ping behavior
-        for (final node in servers.where((s) => s.isDemo)) {
+        for (final node in target.where((s) => s.isDemo)) {
           node.pingMs = 24 + (node.hashCode.abs() % 64);
         }
       } else {
         var lastUiTick = DateTime.now();
-        await Future.wait(servers.map((node) async {
+        await Future.wait(target.map((node) async {
           if (node.isDemo) {
             await Future<void>.delayed(const Duration(milliseconds: 220));
             node.pingMs = 24 + (node.hashCode.abs() % 64);
