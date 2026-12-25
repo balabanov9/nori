@@ -856,6 +856,32 @@ class _SplitTunnelSheetState extends State<_SplitTunnelSheet> {
                           ],
                         ),
                       ),
+                      if (_selected.isNotEmpty) ...[
+                        PressScale(
+                          scale: 0.94,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(_selected.clear);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              color: const Color(0x16FFFFFF),
+                              border: Border.all(color: const Color(0x28FFFFFF), width: 0.8),
+                            ),
+                            child: const Text(
+                              'Сброс',
+                              style: TextStyle(
+                                fontSize: 12.8,
+                                fontWeight: FontWeight.w600,
+                                color: FlozColors.secondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       PressScale(
                         scale: 0.94,
                         onTap: _save,
@@ -910,49 +936,68 @@ class _SplitTunnelSheetState extends State<_SplitTunnelSheet> {
                                   final app = filtered[i];
                                   final pkg = app['packageName']!;
                                   final checked = _selected.contains(pkg);
-                                  return ListTile(
-                                    contentPadding:
-                                        const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                    title: Text(
-                                      app['name']!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w500,
+                                  void toggle() {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
+                                      if (checked) {
+                                        _selected.remove(pkg);
+                                      } else {
+                                        _selected.add(pkg);
+                                      }
+                                    });
+                                  }
+                                  return PressScale(
+                                    scale: 0.985,
+                                    onTap: toggle,
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 200),
+                                      curve: Curves.easeOutCubic,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(14),
+                                        color: checked
+                                            ? FlozColors.mint.withValues(alpha: 0.11)
+                                            : Colors.transparent,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  app['name']!,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 14.5,
+                                                    fontWeight: checked
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w500,
+                                                    color: FlozColors.ink,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  pkg,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 11.2,
+                                                    color: FlozColors.tertiary,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          _AppleCheckCircle(checked: checked),
+                                        ],
                                       ),
                                     ),
-                                    subtitle: Text(
-                                      pkg,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11.2,
-                                        color: FlozColors.tertiary,
-                                      ),
-                                    ),
-                                    trailing: CupertinoCheckbox(
-                                      value: checked,
-                                      activeColor: FlozColors.mint,
-                                      onChanged: (v) {
-                                        setState(() {
-                                          if (v == true) {
-                                            _selected.add(pkg);
-                                          } else {
-                                            _selected.remove(pkg);
-                                          }
-                                        });
-                                      },
-                                    ),
-                                    onTap: () {
-                                      setState(() {
-                                        if (checked) {
-                                          _selected.remove(pkg);
-                                        } else {
-                                          _selected.add(pkg);
-                                        }
-                                      });
-                                    },
                                   );
                                 },
                               ),
@@ -961,6 +1006,64 @@ class _SplitTunnelSheetState extends State<_SplitTunnelSheet> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// Apple iOS 26 style circular animated checkmark for multi-select lists.
+class _AppleCheckCircle extends StatelessWidget {
+  const _AppleCheckCircle({required this.checked});
+
+  final bool checked;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: 24,
+      height: 24,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: checked
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF7DD3FC),
+                  FlozColors.mint,
+                  Color(0xFF0284C7),
+                ],
+              )
+            : null,
+        color: checked ? null : const Color(0x0DFFFFFF),
+        border: Border.all(
+          color: checked ? const Color(0x88BAE6FD) : const Color(0x42FFFFFF),
+          width: checked ? 1.1 : 1.5,
+        ),
+        boxShadow: checked
+            ? [
+                BoxShadow(
+                  color: FlozColors.mint.withValues(alpha: 0.38),
+                  blurRadius: 10,
+                  spreadRadius: -1,
+                ),
+              ]
+            : null,
+      ),
+      alignment: Alignment.center,
+      child: AnimatedScale(
+        scale: checked ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 210),
+        curve: checked ? Curves.easeOutBack : Curves.easeInCubic,
+        child: const Icon(
+          Icons.check_rounded,
+          size: 15,
+          color: Color(0xFF041320),
+          weight: 800,
         ),
       ),
     );
