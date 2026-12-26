@@ -1,7 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-import '../../models/floz_models.dart';
 import '../../services/error_reporter.dart';
 import '../../services/windows_system_proxy.dart';
 import '../../state/floz_controller.dart';
@@ -61,7 +60,7 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                       const SizedBox(height: 14),
                       _toggle(
                         'Системный прокси Windows',
-                        'Мгновенно проксирует браузеры и Telegram без UAC',
+                        'Для приложений, использующих прокси Windows',
                         s.systemProxyEnabled,
                         (v) => ctrl.setDesktopSystemProxy(v),
                       ),
@@ -220,15 +219,7 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                         child: DesktopPillButton(
                           icon: Icons.restart_alt_rounded,
                           label: 'Перезапуск ядра',
-                          onTap: () {
-                            if (ctrl.status == TunnelStatus.connected) {
-                              ctrl.toggleConnect();
-                              Future<void>.delayed(
-                                const Duration(milliseconds: 350),
-                                ctrl.toggleConnect,
-                              );
-                            }
-                          },
+                          onTap: ctrl.restartDesktopCore,
                         ),
                       ),
                     ],
@@ -283,10 +274,14 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
   }
 
   Widget _infoRow(String label, String value, {Color? accent}) {
-    return Row(
-      children: [
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 10,
+        runSpacing: 4,
+        children: [
         Text(label, style: const TextStyle(fontSize: 13, color: FlozColors.secondary)),
-        const Spacer(),
         Text(
           value,
           style: TextStyle(
@@ -296,7 +291,8 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 }

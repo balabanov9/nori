@@ -43,6 +43,7 @@ dependencies:
   tray_manager: ^0.5.2
   yaml: ^3.1.4
   path_provider: ^2.1.7
+  win32_registry: ^3.0.3
 
 dev_dependencies:
   flutter_test:

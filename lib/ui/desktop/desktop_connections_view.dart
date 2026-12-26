@@ -26,6 +26,7 @@ class _DesktopConnectionsViewState extends State<DesktopConnectionsView> {
   String _query = '';
   MihomoConnectionsSnapshot _snap = MihomoConnectionsSnapshot.empty;
   Timer? _timer;
+  int _refreshId = 0;
 
   @override
   void initState() {
@@ -39,14 +40,17 @@ class _DesktopConnectionsViewState extends State<DesktopConnectionsView> {
   }
 
   Future<void> _refresh() async {
+    final id = ++_refreshId;
     if (!widget.ctrl.mihomo.isRunning) {
-      if (_snap.connections.isNotEmpty && mounted) {
+      if (_snap != MihomoConnectionsSnapshot.empty && mounted) {
         setState(() => _snap = MihomoConnectionsSnapshot.empty);
       }
       return;
     }
     final next = await widget.ctrl.mihomo.fetchConnections();
-    if (mounted) setState(() => _snap = next);
+    if (mounted && id == _refreshId) {
+      setState(() => _snap = widget.ctrl.mihomo.isRunning ? next : MihomoConnectionsSnapshot.empty);
+    }
   }
 
   @override

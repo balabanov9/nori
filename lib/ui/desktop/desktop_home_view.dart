@@ -28,6 +28,19 @@ class DesktopHomeView extends StatelessWidget {
     final sub = ctrl.primarySub;
     final connected = ctrl.status == TunnelStatus.connected;
     final connecting = ctrl.status == TunnelStatus.connecting;
+    final direct = connected && ctrl.routingMode == RoutingMode.direct;
+    final localOnly = connected && !ctrl.desktopTunActive && !ctrl.settings.systemProxyEnabled;
+    final statusColor = direct || localOnly || connecting
+        ? FlozColors.amber
+        : connected ? FlozColors.mint : FlozColors.tertiary;
+    final statusLabel = switch (ctrl.status) {
+      TunnelStatus.disconnected => 'Отключено',
+      TunnelStatus.connecting => 'Подключение…',
+      TunnelStatus.connected when direct => 'Напрямую · без прокси',
+      TunnelStatus.connected when localOnly => 'Локальный порт ${ctrl.settings.httpPort}',
+      TunnelStatus.connected when ctrl.desktopTunActive => 'Подключено · TUN',
+      TunnelStatus.connected => 'Системный прокси',
+    };
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
@@ -49,11 +62,11 @@ class DesktopHomeView extends StatelessWidget {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(99),
                       color: connected
-                          ? FlozColors.mint.withValues(alpha: 0.16)
+                          ? statusColor.withValues(alpha: 0.16)
                           : const Color(0x14FFFFFF),
                       border: Border.all(
                         color: connected
-                            ? FlozColors.mint.withValues(alpha: 0.45)
+                            ? statusColor.withValues(alpha: 0.45)
                             : const Color(0x22FFFFFF),
                         width: 0.8,
                       ),
@@ -66,13 +79,11 @@ class DesktopHomeView extends StatelessWidget {
                           height: 7,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: connected
-                                ? FlozColors.mint
-                                : (connecting ? FlozColors.amber : FlozColors.tertiary),
+                            color: statusColor,
                             boxShadow: connected
                                 ? [
                                     BoxShadow(
-                                      color: FlozColors.mint.withValues(alpha: 0.8),
+                                      color: statusColor.withValues(alpha: 0.8),
                                       blurRadius: 8,
                                     ),
                                   ]
@@ -81,13 +92,11 @@ class DesktopHomeView extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          connected
-                              ? 'Защищено · Mihomo'
-                              : (connecting ? 'Подключение…' : 'Отключено'),
+                          statusLabel,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: connected ? FlozColors.mintSoft : FlozColors.secondary,
+                            color: connected || connecting ? statusColor : FlozColors.secondary,
                           ),
                         ),
                       ],
@@ -101,7 +110,7 @@ class DesktopHomeView extends StatelessWidget {
                     child: Center(
                       child: ConnectOrb(
                         status: ctrl.status,
-                        onTap: ctrl.toggleConnect,
+                        onTap: node == null ? onOpenImport : ctrl.toggleConnect,
                       ),
                     ),
                   ),
@@ -111,7 +120,9 @@ class DesktopHomeView extends StatelessWidget {
                   ValueListenableBuilder<Duration>(
                     valueListenable: ctrl.sessionDurationNotifier,
                     builder: (_, d, _) => Text(
-                      connected ? FlozController.formatDuration(d) : 'Нажмите для запуска',
+                      connected ? FlozController.formatDuration(d)
+                          : connecting ? 'Нажмите для отмены'
+                          : node == null ? 'Добавить профиль' : 'Нажмите для запуска',
                       style: TextStyle(
                         fontSize: connected ? 22 : 14,
                         fontWeight: connected ? FontWeight.w600 : FontWeight.w500,
@@ -153,62 +164,65 @@ class DesktopHomeView extends StatelessWidget {
 
                   // Active Server selector tile
                   if (node != null)
-                    InkWell(
-                      onTap: onOpenLocations,
-                      borderRadius: BorderRadius.circular(15),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(15),
-                          color: const Color(0x12FFFFFF),
-                          border: Border.all(color: const Color(0x1EFFFFFF), width: 0.8),
-                        ),
-                        child: Row(
-                          children: [
-                            CountrySquircle(code: node.country, size: 38),
-                            const SizedBox(width: 11),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    node.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: FlozColors.ink,
+                    Tooltip(
+                      message: node.displayName,
+                      child: InkWell(
+                        onTap: onOpenLocations,
+                        borderRadius: BorderRadius.circular(15),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(15),
+                            color: const Color(0x12FFFFFF),
+                            border: Border.all(color: const Color(0x1EFFFFFF), width: 0.8),
+                          ),
+                          child: Row(
+                            children: [
+                              CountrySquircle(code: node.country, size: 38),
+                              const SizedBox(width: 11),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      node.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: FlozColors.ink,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    children: [
-                                      ProtocolTag(protocol: node.protocol),
-                                      if (ctrl.settings.autoPickFastest) ...[
-                                        const SizedBox(width: 6),
-                                        const Text(
-                                          '✦ Авто',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: FlozColors.mintMid,
+                                    const SizedBox(height: 3),
+                                    Row(
+                                      children: [
+                                        ProtocolTag(protocol: node.protocol),
+                                        if (ctrl.settings.autoPickFastest) ...[
+                                          const SizedBox(width: 6),
+                                          const Text(
+                                            '✦ Авто',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: FlozColors.mintMid,
+                                            ),
                                           ),
-                                        ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                ],
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            LatencyLabel(pingMs: node.pingMs),
-                            const SizedBox(width: 4),
-                            const Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: FlozColors.tertiary,
-                            ),
-                          ],
+                              LatencyLabel(pingMs: node.pingMs),
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: FlozColors.tertiary,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     )
@@ -265,9 +279,13 @@ class DesktopHomeView extends StatelessWidget {
                 DesktopGlassCard(
                   padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           const Text(
                             'Сетевой поток',
@@ -278,10 +296,10 @@ class DesktopHomeView extends StatelessWidget {
                               letterSpacing: -0.2,
                             ),
                           ),
-                          const Spacer(),
                           ValueListenableBuilder<(int down, int up)>(
                             valueListenable: ctrl.liveSpeedNotifier,
                             builder: (_, sp, _) => Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
                                 _speedBadge('↓', formatSpeedBps(sp.$1), FlozColors.mint),
                                 const SizedBox(width: 10),
@@ -300,9 +318,14 @@ class DesktopHomeView extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        runSpacing: 4,
+                        spacing: 12,
                         children: [
-                          Text(
+                          ValueListenableBuilder<List<(int, int)>>(
+                            valueListenable: ctrl.trafficHistoryNotifier,
+                            builder: (_, history, child) => Text(
                             'За сессию: ↓ ${formatTrafficBytes(ctrl.sessionDownBytes)} · ↑ ${formatTrafficBytes(ctrl.sessionUpBytes)}',
                             style: const TextStyle(
                               fontSize: 11.8,
@@ -310,7 +333,7 @@ class DesktopHomeView extends StatelessWidget {
                               fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
-                          const Spacer(),
+                          ),
                           Text(
                             ctrl.mihomo.coreVersion.isNotEmpty
                                 ? 'Mihomo ${ctrl.mihomo.coreVersion}'
@@ -329,16 +352,26 @@ class DesktopHomeView extends StatelessWidget {
                 const SizedBox(height: 18),
 
                 // 2. Bottom 2-column Bento row: Subscription + Windows Mode
-                IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(child: _buildSubscriptionCard(context, sub)),
-                      const SizedBox(width: 18),
-                      Expanded(child: _buildWindowsModeCard(context)),
-                    ],
-                  ),
-                ),
+                LayoutBuilder(builder: (context, bounds) {
+                  final subscription = _buildSubscriptionCard(context, sub);
+                  final modes = _buildWindowsModeCard(context);
+                  if (bounds.maxWidth < 500) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [subscription, const SizedBox(height: 16), modes],
+                    );
+                  }
+                  return IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: subscription),
+                        const SizedBox(width: 18),
+                        Expanded(child: modes),
+                      ],
+                    ),
+                  );
+                }),
               ],
             ),
           ),
@@ -496,21 +529,25 @@ class DesktopHomeView extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: LinearProgressIndicator(
-              value: sub.totalBytes > 0 ? ratio : 0.12,
-              minHeight: 6,
-              backgroundColor: const Color(0x18FFFFFF),
-              valueColor: const AlwaysStoppedAnimation(FlozColors.mint),
+          if (sub.totalBytes > 0) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                value: ratio,
+                minHeight: 6,
+                backgroundColor: const Color(0x18FFFFFF),
+                valueColor: const AlwaysStoppedAnimation(FlozColors.mint),
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 10),
           Text(
             sub.announce.isNotEmpty
                 ? sub.announce
-                : 'Локаций в профиле: ${ctrl.visibleServers.length} · Автообновление раз в ${sub.updateIntervalHours} ч',
+                : ctrl.settings.autoUpdateSubs
+                    ? 'Автообновление раз в ${sub.updateIntervalHours.clamp(1, 168)} ч'
+                    : 'Автообновление выключено',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 11.8, color: FlozColors.secondary, height: 1.35),
@@ -564,7 +601,7 @@ class DesktopHomeView extends StatelessWidget {
           const SizedBox(height: 12),
           _switchRow(
             title: 'Системный прокси',
-            subtitle: 'Браузеры и Telegram (без UAC)',
+            subtitle: 'Для приложений с прокси Windows',
             value: ctrl.settings.systemProxyEnabled,
             onChanged: (v) => ctrl.setDesktopSystemProxy(v),
           ),

@@ -36,7 +36,7 @@ jobs:
           $keyFile = Join-Path $env:RUNNER_TEMP "nori.json"
           @{ NORI_CRYPT2_KEY = $env:NORI_CRYPT2_KEY } | ConvertTo-Json -Compress | Set-Content -Path $keyFile -Encoding utf8
           try {
-            flutter test test/desktop_ui_test.dart --dart-define-from-file="$keyFile"
+            flutter test test/desktop_ui_test.dart test/desktop_session_test.dart --dart-define-from-file="$keyFile"
           } finally {
             Remove-Item -Force -ErrorAction SilentlyContinue $keyFile
           }

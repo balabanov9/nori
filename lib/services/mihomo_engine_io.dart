@@ -111,6 +111,15 @@ class MihomoEngineImpl {
       return _lastError;
     }
 
+    // A working REST API alone does not mean the proxy port was available.
+    try {
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, mixedPort);
+      await probe.close();
+    } on SocketException {
+      _lastError = 'Порт 127.0.0.1:$mixedPort занят или недоступен';
+      return _lastError;
+    }
+
     final workDir = await _ensureWorkDir();
     final (hasGeosite, hasGeoip) = await _syncCoreAssets(bin.parent, workDir);
     _apiPort = await _pickFreeApiPort();
@@ -199,8 +208,9 @@ class MihomoEngineImpl {
   void _connectTrafficSocket(void Function(int downBps, int upBps) onTraffic) {
     _closeTrafficSocket();
     final url = 'ws://127.0.0.1:$_apiPort/traffic?token=${Uri.encodeQueryComponent(_secret)}';
+    final owner = _proc;
     WebSocket.connect(url).then((ws) {
-      if (_stopping || _proc == null) {
+      if (_stopping || _proc == null || _proc != owner) {
         ws.close();
         return;
       }
@@ -254,7 +264,9 @@ class MihomoEngineImpl {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 4),
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = HttpClient()
+      ..connectionTimeout = timeout
+      ..findProxy = (_) => 'DIRECT';
     try {
       final uri = Uri.parse('http://127.0.0.1:$_apiPort$path');
       final req = await client.openUrl(method, uri).timeout(timeout);
@@ -303,7 +315,7 @@ class MihomoEngineImpl {
     required int mixedPort,
     required bool enableTun,
   }) async {
-    if (!isRunning) return null;
+    if (!isRunning) return 'Ядро Mihomo остановлено';
     final workDir = await _ensureWorkDir();
     final sep = Platform.pathSeparator;
     final hasGeosite = await File('${workDir.path}${sep}geosite.dat').exists();

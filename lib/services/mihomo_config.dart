@@ -193,7 +193,9 @@ class MihomoConfigBuilder {
     buf.writeln('mixed-port: $mixedPort');
     buf.writeln('allow-lan: false');
     buf.writeln('bind-address: 127.0.0.1');
-    buf.writeln('mode: ${mihomoMode(mode)}');
+    // The global selector is independent of PROXY. Route global traffic
+    // through the selected node instead of relying on its default selection.
+    buf.writeln('mode: ${mode == RoutingMode.global ? 'rule' : mihomoMode(mode)}');
     buf.writeln('log-level: warning');
     buf.writeln('ipv6: false');
     buf.writeln('unified-delay: true');
@@ -216,6 +218,9 @@ class MihomoConfigBuilder {
     buf.writeln('  fake-ip-range: 198.18.0.1/16');
     buf.writeln('  respect-rules: true');
     buf.writeln('  default-nameserver:');
+    buf.writeln('    - $dnsIp');
+    buf.writeln('    - 8.8.8.8');
+    buf.writeln('  proxy-server-nameserver:');
     buf.writeln('    - $dnsIp');
     buf.writeln('    - 8.8.8.8');
     buf.writeln('  nameserver:');
@@ -292,6 +297,10 @@ class MihomoConfigBuilder {
     buf.writeln('');
 
     buf.writeln('rules:');
+    if (mode == RoutingMode.global) {
+      buf.writeln('  - MATCH,PROXY');
+      return buf.toString();
+    }
     if (settings.blockAds && hasGeosite) {
       buf.writeln('  - GEOSITE,category-ads-all,REJECT');
     }

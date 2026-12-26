@@ -36,7 +36,9 @@ Future<void> _loadRealFonts() async {
   await loader.load();
 
   final iconLoader = FontLoader('MaterialIcons');
-  const iconCandidates = [
+  final iconCandidates = [
+    if (Platform.environment['FLUTTER_ROOT'] != null)
+      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
     '/opt/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
     '/opt/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.ttf',
   ];
@@ -113,6 +115,57 @@ proxies:
     expect(yaml, contains('name: AUTO'));
     expect(yaml, contains('GEOSITE,category-ru,DIRECT'));
     expect(yaml, contains('MATCH,PROXY'));
+  });
+
+  testWidgets('compact Windows layout supports all tabs and long profiles', (tester) async {
+    tester.view.physicalSize = const Size(900, 620);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final ctrl = FlozController();
+    addTearDown(ctrl.dispose);
+    ctrl.status = TunnelStatus.connected;
+    ctrl.routingMode = RoutingMode.direct;
+    for (var i = 0; i < 6; i++) {
+      ctrl.subscriptions.add(SubscriptionInfo(
+        id: 's$i', name: 'Очень длинное название подписки $i',
+        url: 'https://test.invalid/$i', updatedAt: DateTime.now(), count: 2,
+      ));
+    }
+    for (final tab in [0,1,2,3,4,5]) {
+      await tester.pumpWidget(MaterialApp(
+        theme: FlozTheme.dark(),
+        home: NoriDesktopShell(key: ValueKey(tab), ctrl: ctrl,
+          initialIndex: tab, enableNativeWindow:false,
+          previewConnections: MihomoConnectionsSnapshot.empty),
+      ));
+      await tester.pump(const Duration(milliseconds:300));
+      if (tab == 0) {
+        expect(find.text('Напрямую · без прокси'), findsOneWidget);
+        for (final label in ['Свернуть панель', 'Развернуть панель']) {
+          await tester.tap(find.byTooltip(label));
+          await tester.pump();
+          for (var frame = 0; frame < 20; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+        }
+        ctrl.sessionDownBytes = 8 * 1024 * 1024;
+        ctrl.trafficHistoryNotifier.value = [(1, 2), (3, 4)];
+        await tester.pump();
+        expect(find.textContaining('За сессию: ↓ 8.0 МБ'), findsOneWidget);
+      }
+      if (tab == 1) {
+        await tester.tap(find.byTooltip('Выбрать профиль'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds:400));
+        await tester.tap(find.ancestor(
+          of: find.textContaining('подписки 2 (2)'),
+          matching: find.byType(CheckedPopupMenuItem<Object>),
+        ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds:400));
+        expect(ctrl.primarySub?.id,'s2');
+      }
+    }
   });
 
   testWidgets('renders 4 macOS-style Nori Desktop screenshots (1160x740)', (tester) async {

@@ -127,19 +127,53 @@ class _DesktopLocationsViewState extends State<DesktopLocationsView> {
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
             child: Row(
               children: [
-                ...ctrl.subscriptions.map((sub) {
-                  final sel = ctrl.primarySub?.id == sub.id;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: DesktopPillButton(
-                      icon: Icons.cloud_done_rounded,
-                      label: '${sub.name} (${sub.count})',
-                      active: sel,
-                      onTap: () => ctrl.selectSubscription(sub.id),
+                Expanded(
+                  child: PopupMenuButton<Object>(
+                    tooltip: 'Выбрать профиль',
+                    position: PopupMenuPosition.under,
+                    color: const Color(0xFF142137),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    onSelected: (choice) {
+                      if (choice is SubscriptionInfo) ctrl.selectSubscription(choice.id);
+                      if (choice is ServerNode) ctrl.selectServer(choice.id);
+                      _searchCtrl.clear();
+                      setState(() {
+                        _query = '';
+                        _protocolFilter = null;
+                        _onlyFavorites = false;
+                      });
+                    },
+                    itemBuilder: (_) => [
+                      for (final sub in ctrl.subscriptions)
+                        CheckedPopupMenuItem<Object>(
+                          value: sub,
+                          checked: sub.id == ctrl.primarySub?.id,
+                          child: Text('${sub.name} (${sub.count})', maxLines: 2, overflow: TextOverflow.ellipsis),
+                        ),
+                      if (ctrl.personalProfiles.isNotEmpty) const PopupMenuDivider(),
+                      for (final node in ctrl.personalProfiles)
+                        CheckedPopupMenuItem<Object>(
+                          value: node,
+                          checked: node.id == ctrl.activeServerId && ctrl.primarySub == null,
+                          child: Text('Личный · ${node.displayName}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(children: [
+                        const Icon(Icons.layers_rounded, size: 16, color: FlozColors.mintSoft),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(
+                          ctrl.primarySub?.name ?? 'Личные профили',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        )),
+                        const Icon(Icons.unfold_more_rounded, size: 17, color: FlozColors.mintSoft),
+                      ]),
                     ),
-                  );
-                }),
-                const Spacer(),
+                  ),
+                ),
                 for (final proto in const [ProxyProtocol.vless, ProxyProtocol.hysteria2, ProxyProtocol.trojan])
                   Padding(
                     padding: const EdgeInsets.only(left: 6),

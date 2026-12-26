@@ -46,6 +46,10 @@ class NoriDesktopShell extends StatefulWidget {
 
 class _NoriDesktopShellState extends State<NoriDesktopShell>
     with WindowListener, TrayListener {
+  bool _trayReady = false;
+  bool _quitting = false;
+  (TunnelStatus, bool)? _trayState;
+
   late int _tab = widget.initialIndex;
   late bool _sidebarCollapsed = widget.initialSidebarCollapsed;
 
@@ -80,7 +84,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
 
   void _onCtrlChanged() {
     if (mounted) setState(() {});
-    if (widget.enableNativeWindow && WindowsSystemProxy.isWindowsDesktop) {
+    if (_trayReady && !_quitting) {
       unawaited(_syncTrayMenu());
     }
   }
@@ -90,17 +94,27 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
       await windowManager.setPreventClose(true);
       await trayManager.setIcon('assets/images/app_icon.ico');
       await trayManager.setToolTip('Nori VPN');
+      _trayReady = true;
       await _syncTrayMenu();
-    } catch (_) {}
+    } catch (_) {
+      // A minimized launch must remain reachable if installing the icon fails.
+      await windowManager.show();
+    }
   }
 
   Future<void> _syncTrayMenu() async {
-    final connected = widget.ctrl.status == TunnelStatus.connected;
+    final state = (widget.ctrl.status, widget.ctrl.settings.systemProxyEnabled);
+    if (_trayState == state) return;
+    _trayState = state;
     final menu = Menu(
       items: [
         MenuItem(
           key: 'toggle_vpn',
-          label: connected ? 'Отключить VPN' : 'Подключить VPN',
+          label: switch (state.$1) {
+            TunnelStatus.connected => 'Отключить VPN',
+            TunnelStatus.connecting => 'Отменить подключение',
+            TunnelStatus.disconnected => 'Подключить VPN',
+          },
         ),
         MenuItem.checkbox(
           key: 'toggle_proxy',
@@ -114,7 +128,9 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
     );
     try {
       await trayManager.setContextMenu(menu);
-    } catch (_) {}
+    } catch (_) {
+      _trayState = null;
+    }
   }
 
   Future<void> _smoothHideToTray() async {
@@ -147,7 +163,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
 
   @override
   void onWindowClose() async {
-    if (widget.ctrl.settings.minimizeToTray) {
+    if (_trayReady && widget.ctrl.settings.minimizeToTray) {
       await _smoothHideToTray();
     } else {
       await _quitCleanly();
@@ -188,9 +204,13 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
   }
 
   Future<void> _quitCleanly() async {
+    if (_quitting) return;
+    _quitting = true;
     await widget.ctrl.shutdownDesktopCleanly();
     if (widget.enableNativeWindow && WindowsSystemProxy.isWindowsDesktop) {
-      await trayManager.destroy();
+      if (_trayReady) {
+        try { await trayManager.destroy(); } catch (_) {}
+      }
       await windowManager.setPreventClose(false);
       await windowManager.destroy();
     }
@@ -242,7 +262,13 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                     right: BorderSide(color: Color(0x1EFFFFFF), width: 0.9),
                   ),
                 ),
-                child: Column(
+                // Lay out at the destination width. The animated parent's
+                // clip reveals the labels without squeezing them into 78 px.
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: _sidebarCollapsed ? 77 : 223,
+                  maxWidth: _sidebarCollapsed ? 77 : 223,
+                  child: Column(
                   crossAxisAlignment: _sidebarCollapsed
                       ? CrossAxisAlignment.center
                       : CrossAxisAlignment.start,
@@ -436,7 +462,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                                           builder: (_, sp, _) => Text(
                                             connected
                                                 ? '↓ ${formatSpeedBps(sp.$1)}'
-                                                : 'Отключено',
+                                                : ctrl.status == TunnelStatus.connecting ? 'Подключение…' : 'Отключено',
                                             style: TextStyle(
                                               fontSize: 10.8,
                                               color: connected
@@ -464,6 +490,7 @@ class _NoriDesktopShellState extends State<NoriDesktopShell>
                             ),
                     ),
                   ],
+                  ),
                 ),
               ),
 
