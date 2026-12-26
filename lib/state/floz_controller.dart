@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 
 import '../models/floz_models.dart';
 import '../services/auto_select_engine.dart';
+import '../services/mihomo_config.dart';
+import '../services/mihomo_engine.dart';
+import '../services/windows_system_proxy.dart';
 import '../services/error_reporter.dart';
 import '../services/link_parser.dart';
 import '../services/device_vault.dart';
@@ -19,8 +22,16 @@ import '../services/xray_config.dart';
 import '../services/xray_core_client.dart';
 
 class FlozController extends ChangeNotifier {
-  FlozController({StorageService? storage, bool seedDemo = true})
-      : _storage = storage ?? StorageService(),
+  FlozController({
+    StorageService? storage,
+    bool seedDemo = true,
+    MihomoEngine? desktopEngine,
+    Future<bool> Function(int)? enableProxy,
+    Future<bool> Function()? restoreProxy,
+  })  : mihomo = desktopEngine ?? MihomoEngine(),
+        _enableProxy = enableProxy ?? WindowsSystemProxy.enableSystemProxy,
+        _restoreProxy = restoreProxy ?? WindowsSystemProxy.disableSystemProxy,
+        _storage = storage ?? StorageService(),
         _seedDemo = seedDemo {
     serviceResults = ServiceChecker.defaultTargets
         .map((t) => ServiceCheckResult(target: t))
@@ -31,6 +42,21 @@ class FlozController extends ChangeNotifier {
   final StorageService _storage;
   final bool _seedDemo;
   final AutoSelectEngine autoSelect = AutoSelectEngine();
+  final MihomoEngine mihomo;
+  final Future<bool> Function(int) _enableProxy;
+  final Future<bool> Function() _restoreProxy;
+  Future<void> _desktopQueue = Future<void>.value();
+  bool _desktopClosed = false;
+  bool _desktopTunActive = false;
+  bool get desktopTunActive => _desktopTunActive;
+  final ValueNotifier<(int down, int up)> liveSpeedNotifier = ValueNotifier((0, 0));
+  final ValueNotifier<List<(int down, int up)>> trafficHistoryNotifier =
+      ValueNotifier(List.filled(40, (0, 0)));
+  int sessionDownBytes = 0;
+  int sessionUpBytes = 0;
+  bool get isDesktopWindows => WindowsSystemProxy.isWindowsDesktop &&
+      defaultTargetPlatform == TargetPlatform.windows;
+  bool get isWindowsAdmin => WindowsSystemProxy.isRunningAsAdmin();
 
   /// Optional error hook wired by main.dart to display the Liquid Glass error reporter.
   void Function(String source, String title, Object error, [StackTrace? stack])?
@@ -314,10 +340,175 @@ class FlozController extends ChangeNotifier {
     _restartTimer?.cancel();
     if (status == TunnelStatus.connected) {
       final node = activeServer;
-      if (NativeStatusBridge.supportsVpn && node != null && !node.isDemo) {
+      if (isDesktopWindows && node != null && !node.isDemo) {
+        unawaited(_reloadDesktopMihomo(node));
+      } else if (NativeStatusBridge.supportsVpn && node != null && !node.isDemo) {
         _startNative(node, cachedXrayJson ?? generateXrayJson(pretty: false));
       }
     }
+  }
+
+  // A slow start or reload must never finish after a subsequent stop/start.
+  Future<void> _enqueueDesktop(Future<void> Function() operation) {
+    final ticket = _request;
+    return _desktopQueue = _desktopQueue.then((_) => operation()).catchError(
+      (Object error) {
+        if (_desktopClosed || ticket != _request) return;
+        if (status == TunnelStatus.disconnected) {
+          lastVpnError = 'Не удалось завершить работу Mihomo';
+          notifyListeners();
+        } else {
+          _desktopFailure('Не удалось применить настройки Mihomo');
+        }
+      },
+    );
+  }
+
+  List<ServerNode> _desktopNodes(ServerNode node) =>
+      servers.where((s) => !s.isDemo && s.group == node.group).toList();
+
+  void _desktopFailure(String reason) {
+    _stopSession();
+    lastVpnError = reason;
+    _emitError('mihomo', 'Ошибка подключения', reason);
+    notifyListeners();
+  }
+
+  Future<void> _reloadDesktopMihomo(ServerNode node) {
+    final ticket = _request;
+    return _enqueueDesktop(() async {
+      if (_desktopClosed || ticket != _request || node.id != activeServerId) return;
+      final tun = settings.desktopTunEnabled && isWindowsAdmin;
+      final err = await mihomo.reloadConfig(
+        nodes: _desktopNodes(node),
+        active: node,
+        mode: routingMode,
+        settings: settings,
+        mixedPort: settings.httpPort,
+        enableTun: tun,
+      );
+      if (ticket != _request || node.id != activeServerId) return;
+      if (err != null || !mihomo.isRunning) {
+        unawaited(_startDesktopMihomo(node));
+        return;
+      }
+      _desktopTunActive = tun;
+      await _applyDesktopProxy(ticket);
+      if (ticket == _request) notifyListeners();
+    });
+  }
+
+  Future<void> _applyDesktopProxy(int ticket) async {
+    final enabled = settings.systemProxyEnabled;
+    final ok = enabled ? await _enableProxy(settings.httpPort) : await _restoreProxy();
+    if (!ok && ticket == _request) {
+      _desktopFailure(enabled
+          ? 'Не удалось включить системный прокси Windows'
+          : 'Не удалось восстановить системный прокси Windows');
+    }
+  }
+
+  Future<void> _startDesktopMihomo(ServerNode target) {
+    final ticket = ++_request;
+    _restartTimer?.cancel();
+    _sessionTimer?.cancel();
+    _desktopTunActive = false;
+    status = TunnelStatus.connecting;
+    lastVpnError = null;
+    notifyListeners();
+    return _enqueueDesktop(() async {
+      if (ticket != _request || _desktopClosed) return;
+      final wantTun = settings.desktopTunEnabled && isWindowsAdmin;
+      final err = await mihomo.start(
+        nodes: _desktopNodes(target),
+        active: target,
+        mode: routingMode,
+        settings: settings,
+        mixedPort: settings.httpPort,
+        enableTun: wantTun,
+        onTraffic: (down, up) {
+          if (ticket != _request || status != TunnelStatus.connected) return;
+          sessionDownBytes += down;
+          sessionUpBytes += up;
+          liveSpeedNotifier.value = (down, up);
+          trafficHistoryNotifier.value = [
+            ...trafficHistoryNotifier.value.skip(1),
+            (down, up),
+          ];
+        },
+        onUnexpectedExit: (reason) {
+          if (ticket == _request) _desktopFailure(reason);
+        },
+      );
+      if (ticket != _request) return;
+      if (err != null || !mihomo.isRunning) {
+        _desktopFailure(err ?? 'Ядро Mihomo остановлено');
+        return;
+      }
+      await _applyDesktopProxy(ticket);
+      if (ticket != _request) return;
+      _desktopTunActive = wantTun;
+      sessionDownBytes = 0;
+      sessionUpBytes = 0;
+      liveSpeedNotifier.value = (0, 0);
+      trafficHistoryNotifier.value = List.filled(40, (0, 0));
+      status = TunnelStatus.connected;
+      xrayStatus = XrayProbeStatus(
+        socksUp: true,
+        httpUp: true,
+        apiUp: true,
+        label: 'Mihomo ${mihomo.coreVersion} · 127.0.0.1:${settings.httpPort}',
+      );
+      _startSessionTimer();
+      notifyListeners();
+      if (ErrorReportService.instance.queuedCount > 0) {
+        unawaited(ErrorReportService.instance.flushQueue(httpProxyPort: settings.httpPort));
+      }
+      if (settings.autoCheckOnConnect) unawaited(checkAllServices());
+    });
+  }
+
+  Future<void> restartDesktopCore() async {
+    final node = activeServer;
+    if (isDesktopWindows && !_desktopClosed && status == TunnelStatus.connected &&
+        node != null && !node.isDemo) {
+      await _startDesktopMihomo(node);
+    }
+  }
+
+  Future<void> setDesktopSystemProxy(bool enabled) async {
+    settings.systemProxyEnabled = enabled;
+    _schedulePersist();
+    notifyListeners();
+    if (isDesktopWindows && status != TunnelStatus.disconnected) {
+      final ticket = _request;
+      await _enqueueDesktop(() async {
+        if (ticket == _request) await _applyDesktopProxy(ticket);
+      });
+    }
+  }
+
+  Future<String?> setDesktopTunMode(bool enabled) async {
+    if (enabled && isDesktopWindows && !isWindowsAdmin) {
+      return 'needs_admin';
+    }
+    settings.desktopTunEnabled = enabled;
+    _schedulePersist();
+    if (isDesktopWindows && status == TunnelStatus.connected) {
+      _restartVpnIfRunning();
+    }
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> shutdownDesktopCleanly() async {
+    if (!isDesktopWindows) return;
+    if (!_desktopClosed) {
+      _desktopClosed = true;
+      _stopSession();
+      if (_persistTimer?.isActive ?? false) await _persist();
+    }
+    await _desktopQueue;
   }
 
   void _loadDemoData() {
@@ -827,7 +1018,21 @@ class FlozController extends ChangeNotifier {
     _rebuildCachedConfig();
     _haptic();
     _schedulePersist();
-    _restartVpnIfRunning();
+    if (isDesktopWindows && status == TunnelStatus.connected && mihomo.isRunning) {
+      final ticket = _request;
+      unawaited(_enqueueDesktop(() async {
+        if (ticket != _request || activeServerId != id) return;
+        final applied = await mihomo.switchProxy(MihomoConfigBuilder.proxyNameFor(node));
+        // A newly imported node or another subscription is not in the live group.
+        if (!applied && ticket == _request && activeServerId == id) {
+          unawaited(_reloadDesktopMihomo(node));
+        }
+      }));
+    } else if (isDesktopWindows && status == TunnelStatus.connecting && !node.isDemo) {
+      unawaited(_startDesktopMihomo(node));
+    } else {
+      _restartVpnIfRunning();
+    }
     notifyListeners();
   }
 
@@ -837,11 +1042,15 @@ class FlozController extends ChangeNotifier {
     _rebuildCachedConfig();
     _haptic();
     _schedulePersist();
-    _scheduleRestartVpn();
+    if (isDesktopWindows && status == TunnelStatus.connecting && activeServer != null) {
+      unawaited(_startDesktopMihomo(activeServer!));
+    } else {
+      _scheduleRestartVpn();
+    }
     notifyListeners();
   }
 
-  bool get canAttemptConnection => kIsWeb || NativeStatusBridge.supportsVpn;
+  bool get canAttemptConnection => kIsWeb || NativeStatusBridge.supportsVpn || isDesktopWindows;
 
   // The live tunnel may point to a different group while browsing. Once
   // disconnected, align the connection button and cached JSON with the view.
@@ -865,6 +1074,26 @@ class FlozController extends ChangeNotifier {
     status = TunnelStatus.disconnected;
     _alignAfterDisconnect();
     if (NativeStatusBridge.isIOS) xrayStatus = _iosStatus;
+    if (isDesktopWindows) {
+      liveSpeedNotifier.value = (0, 0);
+      _desktopTunActive = false;
+      unawaited(_enqueueDesktop(() async {
+        try {
+          if (!await _restoreProxy() && !_desktopClosed) {
+            lastVpnError = 'Не удалось восстановить системный прокси Windows';
+            notifyListeners();
+          }
+        } finally {
+          await mihomo.stop();
+        }
+      }));
+      xrayStatus = XrayProbeStatus(
+        socksUp: false,
+        httpUp: false,
+        apiUp: false,
+        label: 'Mihomo остановлен',
+      );
+    }
     if (NativeStatusBridge.supportsVpn) {
       unawaited(NativeStatusBridge.stopVpn());
     }
@@ -933,6 +1162,7 @@ class FlozController extends ChangeNotifier {
   }
 
   Future<void> _toggleConnectAsync() async {
+    if (_desktopClosed) return;
     _haptic();
     _connectTimer?.cancel();
     lastVpnError = null;
@@ -1040,6 +1270,11 @@ class FlozController extends ChangeNotifier {
     final configJson = (prevId == activeServerId && cachedXrayJson != null)
         ? cachedXrayJson!
         : generateXrayJson(pretty: false);
+
+    if (isDesktopWindows && !target.isDemo) {
+      unawaited(_startDesktopMihomo(target));
+      return;
+    }
 
     // A native session becomes connected only on confirmation from the OS.
     if (NativeStatusBridge.supportsVpn && !target.isDemo) {
@@ -1418,6 +1653,8 @@ class FlozController extends ChangeNotifier {
         } else {
           node.pingMs = await PingService.tcpPing(node.host, node.port);
         }
+      } else if (isDesktopWindows && mihomo.isRunning) {
+        node.pingMs = await mihomo.testProxyDelay(MihomoConfigBuilder.proxyNameFor(node), timeoutMs: 3500);
       } else {
         node.pingMs = await PingService.tcpPing(node.host, node.port);
       }
@@ -1513,7 +1750,17 @@ class FlozController extends ChangeNotifier {
       final demoNodes = target.where((s) => s.isDemo).toList();
       Map<String, int>? xrayResults;
 
-      if (NativeStatusBridge.isSupported && realNodes.isNotEmpty) {
+      if (isDesktopWindows && mihomo.isRunning && realNodes.isNotEmpty) {
+        await Future.wait(realNodes.map((node) async {
+          if (runId != _pingRunSeq || revision != _scopeRevision) return;
+          final d = await mihomo.testProxyDelay(
+            MihomoConfigBuilder.proxyNameFor(node),
+            timeoutMs: timeoutMs,
+          );
+          recordScore(node.id, d ?? -1);
+        }));
+        xrayResults = const {};
+      } else if (NativeStatusBridge.isSupported && realNodes.isNotEmpty) {
         final payload = realNodes
             .map((s) => {
                   'id': s.id,
@@ -1583,13 +1830,15 @@ class FlozController extends ChangeNotifier {
 
   void updateSettings(void Function(FlozSettings s) mutate) {
     final prevCfg = cachedXrayJson;
+    final prevAuto = settings.autoPickFastest;
     final prevTun = settings.tunMode;
     final prevApps = settings.disallowedApps.join(',');
     mutate(settings);
     ErrorReportService.instance.httpProxyPort = settings.httpPort;
     _rebuildCachedConfig();
     _schedulePersist();
-    if (prevCfg != cachedXrayJson ||
+    if ((isDesktopWindows && prevAuto != settings.autoPickFastest) ||
+        prevCfg != cachedXrayJson ||
         prevTun != settings.tunMode ||
         prevApps != settings.disallowedApps.join(',')) {
       _scheduleRestartVpn();
@@ -1663,6 +1912,7 @@ class FlozController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _desktopClosed = true;
     cancelPingAll(notify: false);
     _request++;
     _sessionTimer?.cancel();
@@ -1673,6 +1923,8 @@ class FlozController extends ChangeNotifier {
       _persist();
     }
     sessionDurationNotifier.dispose();
+    liveSpeedNotifier.dispose();
+    trafficHistoryNotifier.dispose();
     super.dispose();
   }
 }

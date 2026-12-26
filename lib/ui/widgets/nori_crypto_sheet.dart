@@ -94,12 +94,8 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
   String? encryptedResult;
 
   ModalRoute<dynamic>? route;
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    barrierColor: const Color(0x99030605),
-    builder: (ctx) => StatefulBuilder(
+  final isDesktopWide = MediaQuery.sizeOf(context).width >= 720;
+  Widget buildBody(BuildContext ctx) => StatefulBuilder(
       builder: (ctx, setSheetState) {
         route = ModalRoute.of(ctx);
         Future<void> generate() async {
@@ -473,8 +469,45 @@ Future<void> showNoriEncryptSheet(BuildContext context) {
           ),
         );
       },
-    ),
-  ).whenComplete(() async {
+    );
+  final Future<void> dialogFuture = isDesktopWide
+      ? showGeneralDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: 'Закрыть',
+          barrierColor: const Color(0x9A03060D),
+          transitionDuration: const Duration(milliseconds: 220),
+          transitionBuilder: (_, anim, _, child) {
+            final curved = CurvedAnimation(
+              parent: anim,
+              curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.93, end: 1.0).animate(curved),
+                child: child,
+              ),
+            );
+          },
+          pageBuilder: (ctx, _, _) => Center(
+            child: Material(
+              type: MaterialType.transparency,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 468, maxHeight: 620),
+                child: SingleChildScrollView(child: buildBody(ctx)),
+              ),
+            ),
+          ),
+        )
+      : showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          barrierColor: const Color(0x99030605),
+          builder: buildBody,
+        );
+  return dialogFuture.whenComplete(() async {
     await route?.completed;
     sourceCtrl.dispose();
     nameCtrl.dispose();

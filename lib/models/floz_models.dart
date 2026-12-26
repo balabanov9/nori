@@ -292,6 +292,10 @@ class FlozSettings {
     this.blockAds = true,
     this.dohEnabled = true,
     this.tunMode = true,
+    this.systemProxyEnabled = true,
+    this.desktopTunEnabled = false,
+    this.minimizeToTray = true,
+    this.launchAtLogin = false,
     this.tcpFastOpen = true,
     this.blockQuic = true,
     this.fragmentMode = 'off',
@@ -320,6 +324,10 @@ class FlozSettings {
   bool blockAds;
   bool dohEnabled;
   bool tunMode;
+  bool systemProxyEnabled;
+  bool desktopTunEnabled;
+  bool minimizeToTray;
+  bool launchAtLogin;
   bool tcpFastOpen;
   bool blockQuic;
   String fragmentMode; // 'off' | 'soft' | 'strong'
@@ -346,6 +354,10 @@ class FlozSettings {
         'blockAds': blockAds,
         'dohEnabled': dohEnabled,
         'tunMode': tunMode,
+        'systemProxyEnabled': systemProxyEnabled,
+        'desktopTunEnabled': desktopTunEnabled,
+        'minimizeToTray': minimizeToTray,
+        'launchAtLogin': launchAtLogin,
         'tcpFastOpen': tcpFastOpen,
         'blockQuic': blockQuic,
         'fragmentMode': fragmentMode,
@@ -373,6 +385,10 @@ class FlozSettings {
         blockAds: json['blockAds'] as bool? ?? true,
         dohEnabled: json['dohEnabled'] as bool? ?? true,
         tunMode: json['tunMode'] as bool? ?? true,
+        systemProxyEnabled: json['systemProxyEnabled'] as bool? ?? true,
+        desktopTunEnabled: json['desktopTunEnabled'] as bool? ?? false,
+        minimizeToTray: json['minimizeToTray'] as bool? ?? true,
+        launchAtLogin: json['launchAtLogin'] as bool? ?? false,
         tcpFastOpen: json['tcpFastOpen'] as bool? ?? true,
         blockQuic: json['blockQuic'] as bool? ?? true,
         fragmentMode: (json['fragmentMode'] as String?) ?? 'off',
