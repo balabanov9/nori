@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/floz_models.dart';
+import '../../services/native_status_bridge.dart';
 import '../../state/floz_controller.dart';
 import '../../theme/festive_season.dart';
 import '../../theme/floz_theme.dart';
@@ -386,6 +387,61 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
             ),
+            if (isOn && NativeStatusBridge.isSupported) ...[
+              const SizedBox(height: 4),
+              ValueListenableBuilder<TrafficStatsSnapshot>(
+                valueListenable: ctrl.trafficNotifier,
+                builder: (_, t, __) => LiquidGlass(
+                  borderRadius: 99,
+                  blur: 14,
+                  shadow: false,
+                  tint: const Color(0x1838BDF8),
+                  tintBottom: const Color(0x0A38BDF8),
+                  rimColor: const Color(0x2E7DD3FC),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3.5),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.arrow_downward_rounded, size: 12, color: FlozColors.mint),
+                      const SizedBox(width: 2),
+                      Text(
+                        TrafficStatsSnapshot.formatSpeed(t.rxBps),
+                        style: const TextStyle(
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w600,
+                          color: FlozColors.ink,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.arrow_upward_rounded, size: 12, color: FlozColors.mintSoft),
+                      const SizedBox(width: 2),
+                      Text(
+                        TrafficStatsSnapshot.formatSpeed(t.txBps),
+                        style: const TextStyle(
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w600,
+                          color: FlozColors.secondary,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (t.totalBytes > 0) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          TrafficStatsSnapshot.formatBytes(t.totalBytes),
+                          style: const TextStyle(
+                            fontSize: 11.0,
+                            fontWeight: FontWeight.w500,
+                            color: FlozColors.tertiary,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 4),
 
             ConnectOrb(

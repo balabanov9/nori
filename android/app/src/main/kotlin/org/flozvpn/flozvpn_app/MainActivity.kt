@@ -75,11 +75,20 @@ class MainActivity : FlutterActivity() {
 
     private var pendingDeepLink: String? = null
     private var deepLinkReady = false
+    private var pendingQuickConnect = false
 
     private fun receiveDeepLink(source: Intent) {
+        if (source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (source.action == NoriTileService.ACTION_QUICK_CONNECT || source.getBooleanExtra("quickConnect", false)) {
+            if (deepLinkReady) {
+                statusChannel?.invokeMethod("onQuickConnect", true)
+            } else {
+                pendingQuickConnect = true
+            }
+            return
+        }
         if (source.action != Intent.ACTION_VIEW ||
-            !source.scheme.equals("nori", ignoreCase = true) ||
-            source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+            !source.scheme.equals("nori", ignoreCase = true)) return
         val link = source.dataString ?: return
         if (deepLinkReady) {
             statusChannel?.invokeMethod("onDeepLink", link)
@@ -183,6 +192,10 @@ class MainActivity : FlutterActivity() {
                     deepLinkReady = true
                     result.success(pendingDeepLink)
                     pendingDeepLink = null
+                    if (pendingQuickConnect) {
+                        pendingQuickConnect = false
+                        statusChannel?.invokeMethod("onQuickConnect", true)
+                    }
                 }
                 "startVpn" -> {
                     val payload = mapOf(
@@ -225,6 +238,14 @@ class MainActivity : FlutterActivity() {
 
                 "getLocalProxyInfo" -> {
                     result.success(FlozVpnService.localProxyMap())
+                }
+
+                "getTrafficStats" -> {
+                    result.success(FlozVpnService.trafficStatsMap())
+                }
+
+                "getCoreLogs" -> {
+                    result.success(FlozVpnService.getCoreLogs())
                 }
 
                 "getDisplayPerfInfo" -> {

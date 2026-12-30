@@ -40,8 +40,24 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
   late final TextEditingController _editCtrl =
       TextEditingController(text: _shownJson);
   bool _editing = false;
+  bool _showLogs = false;
   bool _copied = false;
+  List<String> _coreLogs = const [];
   String? _error;
+
+  Future<void> _toggleLogs() async {
+    if (_showLogs) {
+      setState(() => _showLogs = false);
+      return;
+    }
+    final logs = await NativeStatusBridge.getCoreLogs();
+    if (!mounted) return;
+    setState(() {
+      _coreLogs = logs;
+      _editing = false;
+      _showLogs = true;
+    });
+  }
 
   @override
   void dispose() {
@@ -50,7 +66,7 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
   }
 
   Future<void> _copy() async {
-    final text = _editing ? _editCtrl.text : _shownJson;
+    final text = _showLogs ? _coreLogs.join('\n') : (_editing ? _editCtrl.text : _shownJson);
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     setState(() => _copied = true);
@@ -137,8 +153,8 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Конфиг Xray',
+                            Text(
+                              _showLogs ? 'Лог ядра Xray' : 'Конфиг Xray',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -196,11 +212,19 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
                     runSpacing: 8,
                     children: [
                       if (!_editing) ...[
-                        _HeaderPill(
-                          icon: Icons.edit_outlined,
-                          label: 'Правка',
-                          onTap: _startEdit,
-                        ),
+                        if (!_showLogs)
+                          _HeaderPill(
+                            icon: Icons.edit_outlined,
+                            label: 'Правка',
+                            onTap: _startEdit,
+                          ),
+                        if (NativeStatusBridge.isSupported)
+                          _HeaderPill(
+                            icon: _showLogs ? Icons.code_rounded : Icons.terminal_rounded,
+                            label: _showLogs ? 'JSON' : 'Лог ядра',
+                            active: _showLogs,
+                            onTap: _toggleLogs,
+                          ),
                         _HeaderPill(
                           icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
                           label: _copied ? 'Готово' : 'Копировать',
@@ -288,7 +312,11 @@ class _FlozConfigSheetState extends State<_FlozConfigSheet> {
                           : SingleChildScrollView(
                               controller: sc,
                               child: SelectableText(
-                                _shownJson,
+                                _showLogs
+                                    ? (_coreLogs.isEmpty
+                                        ? 'Лог пуст — ядро работает чисто без ошибок.'
+                                        : _coreLogs.join('\n'))
+                                    : _shownJson,
                                 style: const TextStyle(
                                   fontFamily: 'monospace',
                                   fontSize: 11.0,
@@ -643,6 +671,95 @@ class _RoutesScreenState extends State<RoutesScreen> {
                             ),
                           ),
                           if (opt.$1 != 'strong') const SizedBox(width: 7),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(indent: 57),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        SquircleIcon(
+                          icon: Icons.fingerprint_rounded,
+                          color: Color(0xFF0E7490),
+                        ),
+                        SizedBox(width: 13),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Маскировка TLS (uTLS)',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Имитирует браузер при рукопожатии против блокировок ТСПУ',
+                                style: TextStyle(fontSize: 12, color: FlozColors.secondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (final opt in const [
+                          ('auto', 'Авто'),
+                          ('randomized', 'Случайный'),
+                          ('chrome', 'Chrome'),
+                          ('firefox', 'Firefox'),
+                          ('safari', 'Safari'),
+                        ]) ...[
+                          Expanded(
+                            child: PressScale(
+                              scale: 0.96,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.ctrl.updateSettings((x) => x.tlsFingerprint = opt.$1);
+                              },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                                padding: const EdgeInsets.symmetric(vertical: 7.5),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(10),
+                                  color: s.tlsFingerprint == opt.$1
+                                      ? FlozColors.mint.withValues(alpha: 0.22)
+                                      : const Color(0x12FFFFFF),
+                                  border: Border.all(
+                                    color: s.tlsFingerprint == opt.$1
+                                        ? FlozColors.mint.withValues(alpha: 0.55)
+                                        : const Color(0x1EFFFFFF),
+                                    width: s.tlsFingerprint == opt.$1 ? 1.0 : 0.7,
+                                  ),
+                                ),
+                                child: Text(
+                                  opt.$2,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.4,
+                                    fontWeight: s.tlsFingerprint == opt.$1
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: s.tlsFingerprint == opt.$1
+                                        ? FlozColors.mintSoft
+                                        : FlozColors.secondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (opt.$1 != 'safari') const SizedBox(width: 5),
                         ],
                       ],
                     ),

@@ -295,6 +295,7 @@ class FlozSettings {
     this.tcpFastOpen = true,
     this.blockQuic = true,
     this.fragmentMode = 'off',
+    this.tlsFingerprint = 'auto',
     this.hy2UpMbps = 0,
     this.hy2DownMbps = 0,
     this.autoPickFastest = false,
@@ -322,7 +323,8 @@ class FlozSettings {
   bool tunMode;
   bool tcpFastOpen;
   bool blockQuic;
-  String fragmentMode; // 'off' | 'soft' | 'strong'
+  String fragmentMode;
+  String tlsFingerprint; // 'off' | 'soft' | 'strong'
   int hy2UpMbps;
   int hy2DownMbps;
   bool autoPickFastest;
@@ -349,6 +351,7 @@ class FlozSettings {
         'tcpFastOpen': tcpFastOpen,
         'blockQuic': blockQuic,
         'fragmentMode': fragmentMode,
+        'tlsFingerprint': tlsFingerprint,
         'hy2UpMbps': hy2UpMbps,
         'hy2DownMbps': hy2DownMbps,
         'autoPickFastest': autoPickFastest,
@@ -376,6 +379,7 @@ class FlozSettings {
         tcpFastOpen: json['tcpFastOpen'] as bool? ?? true,
         blockQuic: json['blockQuic'] as bool? ?? true,
         fragmentMode: (json['fragmentMode'] as String?) ?? 'off',
+        tlsFingerprint: (json['tlsFingerprint'] as String?) ?? 'auto',
         hy2UpMbps: (json['hy2UpMbps'] as num?)?.toInt() ?? 0,
         hy2DownMbps: (json['hy2DownMbps'] as num?)?.toInt() ?? 0,
         autoPickFastest: json['autoPickFastest'] as bool? ?? false,

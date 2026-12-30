@@ -93,6 +93,64 @@ class FlozVpnService : VpnService() {
         var activeProxyUser: String = ""
         @Volatile
         var activeProxyPass: String = ""
+        @Volatile
+        var liveRxBps: Long = 0L
+        @Volatile
+        var liveTxBps: Long = 0L
+        @Volatile
+        var liveSessionRx: Long = 0L
+        @Volatile
+        var liveSessionTx: Long = 0L
+
+        // In-memory-only last launch parameters for instant Quick Settings Tile / Always-On reconnect
+        // (never written to plaintext storage).
+        @Volatile private var cachedConfigJson: String = ""
+        @Volatile private var cachedCountry: String = "ON"
+        @Volatile private var cachedNodeName: String = "Nori"
+        @Volatile private var cachedNodeId: String = ""
+        @Volatile private var cachedSocksPort: Int = 10808
+        @Volatile private var cachedMtu: Int = 1500
+        @Volatile private var cachedIslandEnabled: Boolean = true
+        @Volatile private var cachedTunMode: Boolean = true
+        @Volatile private var cachedDisallowedApps: String = ""
+
+        private val coreLogLock = Any()
+        private val coreLogRing = ArrayDeque<String>(84)
+        private val uuidScrubRegex = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+        fun appendCoreLog(line: String) {
+            val clean = uuidScrubRegex.replace(line.trim(), "***-***").take(260)
+            if (clean.isEmpty()) return
+            synchronized(coreLogLock) {
+                if (coreLogRing.size >= 80) coreLogRing.removeFirst()
+                coreLogRing.addLast(clean)
+            }
+        }
+
+        fun clearCoreLogs() {
+            synchronized(coreLogLock) { coreLogRing.clear() }
+        }
+
+        fun getCoreLogs(): List<String> = synchronized(coreLogLock) { coreLogRing.toList() }
+
+        fun quickRestartLast(context: Context): Boolean {
+            val cfg = cachedConfigJson
+            if (cfg.isBlank()) return false
+            start(
+                context = context,
+                configJson = cfg,
+                country = cachedCountry,
+                nodeName = cachedNodeName,
+                nodeId = cachedNodeId,
+                socksPort = cachedSocksPort,
+                mtu = cachedMtu,
+                startedAtMs = System.currentTimeMillis(),
+                islandEnabled = cachedIslandEnabled,
+                tunMode = cachedTunMode,
+                disallowedApps = cachedDisallowedApps,
+            )
+            return true
+        }
 
         fun localProxyMap(): Map<String, Any> = mapOf(
             "running" to running,
@@ -100,6 +158,14 @@ class FlozVpnService : VpnService() {
             "httpPort" to activeHttpPort,
             "user" to activeProxyUser,
             "pass" to activeProxyPass,
+        )
+
+        fun trafficStatsMap(): Map<String, Any> = mapOf(
+            "running" to running,
+            "rxBps" to liveRxBps,
+            "txBps" to liveTxBps,
+            "totalRx" to liveSessionRx,
+            "totalTx" to liveSessionTx,
         )
 
         fun canUseNativeLiveUpdates(context: Context): Boolean {
@@ -211,6 +277,8 @@ class FlozVpnService : VpnService() {
     private var islandTimerView: Chronometer? = null
     private var lastSubtitle: String = ""
     private var timerRunning: Boolean = false
+    private var sessionBaseRx: Long = -1L
+    private var sessionBaseTx: Long = -1L
     private var lastRxBytes: Long = -1L
     private var lastTxBytes: Long = -1L
     private var lastSpeedTsMs: Long = 0L
@@ -219,11 +287,19 @@ class FlozVpnService : VpnService() {
 
     private fun resetSpeedStats() {
         val uid = android.os.Process.myUid()
-        lastRxBytes = TrafficStats.getUidRxBytes(uid)
-        lastTxBytes = TrafficStats.getUidTxBytes(uid)
+        val rx = TrafficStats.getUidRxBytes(uid)
+        val tx = TrafficStats.getUidTxBytes(uid)
+        sessionBaseRx = rx
+        sessionBaseTx = tx
+        lastRxBytes = rx
+        lastTxBytes = tx
         lastSpeedTsMs = SystemClock.elapsedRealtime()
         rxSpeedBps = 0L
         txSpeedBps = 0L
+        liveRxBps = 0L
+        liveTxBps = 0L
+        liveSessionRx = 0L
+        liveSessionTx = 0L
     }
 
     private fun sampleSpeedStats() {
@@ -236,6 +312,14 @@ class FlozVpnService : VpnService() {
             rxSpeedBps = ((rx - lastRxBytes).coerceAtLeast(0L) * 1000L) / dtMs
             txSpeedBps = ((tx - lastTxBytes).coerceAtLeast(0L) * 1000L) / dtMs
         }
+        if (sessionBaseRx >= 0L && rx >= sessionBaseRx) {
+            liveSessionRx = rx - sessionBaseRx
+        }
+        if (sessionBaseTx >= 0L && tx >= sessionBaseTx) {
+            liveSessionTx = tx - sessionBaseTx
+        }
+        liveRxBps = rxSpeedBps
+        liveTxBps = txSpeedBps
         lastRxBytes = rx
         lastTxBytes = tx
         lastSpeedTsMs = now
@@ -390,12 +474,27 @@ class FlozVpnService : VpnService() {
                 lastMtu = mtu
                 lastTunMode = tunMode
                 lastDisallowedApps = disallowedApps
+                cachedConfigJson = configJson
+                cachedCountry = currentCountry
+                cachedNodeName = currentNode
+                cachedNodeId = currentNodeId
+                cachedSocksPort = socksPort
+                cachedMtu = mtu
+                cachedIslandEnabled = islandEnabled
+                cachedTunMode = tunMode
+                cachedDisallowedApps = disallowedRaw
                 registerNetworkWatcher()
 
                 val gen = bootGeneration.incrementAndGet()
                 Thread {
                     bootTunnel(configJson, socksPort, mtu, tunMode, disallowedApps, gen)
                 }.start()
+            }
+
+            null, SERVICE_INTERFACE -> {
+                if (!running && cachedConfigJson.isNotBlank()) {
+                    quickRestartLast(this)
+                }
             }
         }
         return START_STICKY
@@ -824,6 +923,7 @@ class FlozVpnService : VpnService() {
                             val trimmed = line?.trim().orEmpty()
                             if (trimmed.isNotEmpty()) {
                                 lastXrayLog = trimmed
+                                appendCoreLog(trimmed)
                                 if (trimmed.contains("Failed to start", ignoreCase = true) ||
                                     trimmed.contains("[Error]", ignoreCase = true) ||
                                     trimmed.contains("failed to load", ignoreCase = true)
@@ -1036,6 +1136,10 @@ class FlozVpnService : VpnService() {
         activeHttpPort = 0
         activeProxyUser = ""
         activeProxyPass = ""
+        liveRxBps = 0L
+        liveTxBps = 0L
+        liveSessionRx = 0L
+        liveSessionTx = 0L
         try {
             if (TProxyService.TProxyIsRunning()) {
                 TProxyService.TProxyStopService()
@@ -1115,6 +1219,7 @@ class FlozVpnService : VpnService() {
             if (errorMsg != null) putExtra("error", errorMsg)
         }
         sendBroadcast(intent)
+        NoriTileService.requestSync(this)
     }
 
     override fun onRevoke() {

@@ -77,6 +77,14 @@ class _FlozShellState extends State<FlozShell>
     await NativeStatusBridge.checkAnnouncementsNow();
   }
 
+  void _onQuickConnectTile() {
+    if (!mounted) return;
+    if (widget.ctrl.status == TunnelStatus.disconnected &&
+        widget.ctrl.servers.isNotEmpty) {
+      widget.ctrl.toggleConnect();
+    }
+  }
+
   void _onIncomingDeepLink(String uri) {
     if (_deepLinkBusy || !mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -99,6 +107,7 @@ class _FlozShellState extends State<FlozShell>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       await NativeStatusBridge.listenDeepLinks(_onIncomingDeepLink);
+      NativeStatusBridge.listenQuickConnect(_onQuickConnectTile);
       if (mounted) await _checkAnnouncements();
     });
     // Allow direct browser previews (?preview=update | error | about | config | disclaimer)
@@ -165,6 +174,7 @@ class _FlozShellState extends State<FlozShell>
   @override
   void dispose() {
     NativeStatusBridge.detachDeepLinks(_onIncomingDeepLink);
+    NativeStatusBridge.detachQuickConnect(_onQuickConnectTile);
     WidgetsBinding.instance.removeObserver(this);
     _pageCtrl.removeListener(_syncPageProgress);
     _pageCtrl.dispose();

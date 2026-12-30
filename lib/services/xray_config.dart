@@ -36,9 +36,15 @@ class XrayConfigBuilder {
       !RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host) &&
       !host.contains(':');
 
-  /// Replaces uTLS fingerprints actively flagged/throttled by TSPU/DPI (e.g. `qq`, `360`)
-  /// with Xray-core's `randomized` modern browser profile rotation.
-  static String _safeFingerprint(String raw, {String fallback = 'chrome'}) {
+  /// Applies optional user uTLS override (`randomized` / `chrome` / `firefox` / `safari` / `edge`)
+  /// and replaces TSPU-flagged fingerprints (`qq`, `360`) with Xray-core's `randomized` rotation.
+  static String _safeFingerprint(
+    String raw, {
+    String fallback = 'chrome',
+    String override = 'auto',
+  }) {
+    final ov = override.trim().toLowerCase();
+    if (ov.isNotEmpty && ov != 'auto') return ov;
     final fp = raw.trim().toLowerCase();
     if (fp.isEmpty) return fallback;
     if (fp == 'qq' || fp == '360') return 'randomized';
@@ -490,12 +496,16 @@ class XrayConfigBuilder {
         if (tls is Map<String, dynamic>) {
           tls.remove('allowInsecure');
           final rawFp = tls['fingerprint']?.toString() ?? '';
-          if (rawFp.isNotEmpty) tls['fingerprint'] = _safeFingerprint(rawFp);
+          if (rawFp.isNotEmpty || settings.tlsFingerprint != 'auto') {
+            tls['fingerprint'] = _safeFingerprint(rawFp, override: settings.tlsFingerprint);
+          }
         }
         final reality = stream['realitySettings'];
         if (reality is Map<String, dynamic>) {
           final rawFp = reality['fingerprint']?.toString() ?? '';
-          if (rawFp.isNotEmpty) reality['fingerprint'] = _safeFingerprint(rawFp);
+          if (rawFp.isNotEmpty || settings.tlsFingerprint != 'auto') {
+            reality['fingerprint'] = _safeFingerprint(rawFp, override: settings.tlsFingerprint);
+          }
         }
         // Mobile LTE/5G keep-alive & low-latency tuning (prevents silent carrier NAT drops).
         final net = (stream['network'] ?? 'tcp').toString().toLowerCase();
@@ -577,7 +587,7 @@ class XrayConfigBuilder {
 
     if (sec == 'reality') {
       streamSettings['realitySettings'] = {
-        'fingerprint': _safeFingerprint(node.fingerprint),
+        'fingerprint': _safeFingerprint(node.fingerprint, override: settings.tlsFingerprint),
         'serverName': node.sni.isEmpty ? node.host : node.sni,
         'publicKey': node.publicKey,
         'shortId': node.shortId,
@@ -587,7 +597,7 @@ class XrayConfigBuilder {
     } else if (sec == 'tls') {
       streamSettings['tlsSettings'] = {
         'serverName': node.sni.isEmpty ? node.host : node.sni,
-        'fingerprint': _safeFingerprint(node.fingerprint),
+        'fingerprint': _safeFingerprint(node.fingerprint, override: settings.tlsFingerprint),
         if (node.alpn.isNotEmpty)
           'alpn': node.alpn.split(',').map((e) => e.trim()).toList(),
         if (tlsPins.containsKey('pcs'))
@@ -696,6 +706,8 @@ class XrayConfigBuilder {
         var down = (q['down'] ?? q['downmbps'] ?? '').trim();
         final obfsType = (q['obfs'] ?? '').trim().toLowerCase();
         final obfsPass = (q['obfs-password'] ?? q['obfsPassword'] ?? '').trim();
+        final mport = (q['mport'] ?? q['ports'] ?? '').trim();
+        final hopInterval = (q['hopInterval'] ?? q['interval'] ?? '30').trim();
         var auth = node.uuidOrPass;
         if (node.rawUri.trimLeft().startsWith('{')) {
           try {
@@ -718,6 +730,32 @@ class XrayConfigBuilder {
         }
         // Xray-core v26.x removed allowInsecure; use pinnedPeerCertSha256 (pcs/pinSHA256)
         // and verifyPeerCertByName (vcn) when supplied by the subscription URI or JSON.
+        final upFmt = up.isNotEmpty ? (up.contains(' ') ? up : '$up mbps') : '';
+        final downFmt = down.isNotEmpty ? (down.contains(' ') ? down : '$down mbps') : '';
+        final udpMasks = <Map<String, dynamic>>[
+          if (obfsType == 'salamander' && obfsPass.isNotEmpty)
+            {
+              'type': 'salamander',
+              'settings': {'password': obfsPass},
+            },
+          if (mport.isNotEmpty)
+            {
+              'type': 'udphop',
+              'settings': {
+                'remotePorts': mport,
+                'interval': hopInterval.isNotEmpty ? hopInterval : '30',
+              },
+            },
+        ];
+        final quicParams = <String, dynamic>{
+          if (upFmt.isNotEmpty || downFmt.isNotEmpty) 'congestion': 'brutal',
+          if (upFmt.isNotEmpty) 'brutalUp': upFmt,
+          if (downFmt.isNotEmpty) 'brutalDown': downFmt,
+        };
+        final finalmask = <String, dynamic>{
+          if (udpMasks.isNotEmpty) 'udp': udpMasks,
+          if (quicParams.isNotEmpty) 'quicParams': quicParams,
+        };
         return {
           'tag': 'proxy',
           'protocol': 'hysteria',
@@ -732,8 +770,8 @@ class XrayConfigBuilder {
             'hysteriaSettings': {
               'version': 2,
               'auth': auth,
-              if (up.isNotEmpty) 'up': up.contains(' ') ? up : '$up mbps',
-              if (down.isNotEmpty) 'down': down.contains(' ') ? down : '$down mbps',
+              if (upFmt.isNotEmpty) 'up': upFmt,
+              if (downFmt.isNotEmpty) 'down': downFmt,
             },
             'tlsSettings': {
               'serverName': node.sni.isEmpty ? node.host : node.sni,
@@ -745,15 +783,7 @@ class XrayConfigBuilder {
               if (tlsPins.containsKey('vcn'))
                 'verifyPeerCertByName': tlsPins['vcn'],
             },
-            if (obfsType == 'salamander' && obfsPass.isNotEmpty)
-              'finalmask': {
-                'udp': [
-                  {
-                    'type': 'salamander',
-                    'settings': {'password': obfsPass},
-                  },
-                ],
-              },
+            if (finalmask.isNotEmpty) 'finalmask': finalmask,
           },
         };
     }

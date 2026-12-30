@@ -48,6 +48,8 @@ class FlozController extends ChangeNotifier {
   Duration sessionDuration = Duration.zero;
   /// Dedicated notifier so the 1s clock tick ONLY repaints the timer Text (zero full-app rebuilds!).
   final ValueNotifier<Duration> sessionDurationNotifier = ValueNotifier(Duration.zero);
+  final ValueNotifier<TrafficStatsSnapshot> trafficNotifier =
+      ValueNotifier(const TrafficStatsSnapshot());
   bool islandPermissionMissing = false;
   bool islandSupportsNative = false;
   bool islandCanPostPromoted = false;
@@ -717,11 +719,19 @@ class FlozController extends ChangeNotifier {
   void _startSessionTimer({Duration initial = Duration.zero}) {
     sessionDuration = initial;
     sessionDurationNotifier.value = initial;
+    trafficNotifier.value = const TrafficStatsSnapshot();
     _sessionTimer?.cancel();
     _sessionTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       sessionDuration += const Duration(seconds: 1);
-      // Zero full-app rebuilds — updates ONLY the timer Text widget!
+      // Zero full-app rebuilds — updates ONLY the timer & live traffic widgets!
       sessionDurationNotifier.value = sessionDuration;
+      if (NativeStatusBridge.isSupported && status == TunnelStatus.connected) {
+        NativeStatusBridge.getTrafficStats().then((snap) {
+          if (snap != null && status == TunnelStatus.connected) {
+            trafficNotifier.value = snap;
+          }
+        });
+      }
     });
   }
 
@@ -877,6 +887,7 @@ class FlozController extends ChangeNotifier {
     _restartTimer?.cancel();
     sessionDuration = Duration.zero;
     sessionDurationNotifier.value = Duration.zero;
+    trafficNotifier.value = const TrafficStatsSnapshot();
     status = TunnelStatus.disconnected;
     _alignAfterDisconnect();
     if (NativeStatusBridge.isIOS) xrayStatus = _iosStatus;
@@ -1690,6 +1701,7 @@ class FlozController extends ChangeNotifier {
       _persist();
     }
     sessionDurationNotifier.dispose();
+    trafficNotifier.dispose();
     super.dispose();
   }
 }

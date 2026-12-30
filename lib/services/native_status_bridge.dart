@@ -85,6 +85,40 @@ class LocalProxyInfo {
   bool get hasAuth => user.isNotEmpty && pass.isNotEmpty;
 }
 
+class TrafficStatsSnapshot {
+  const TrafficStatsSnapshot({
+    this.rxBps = 0,
+    this.txBps = 0,
+    this.totalRx = 0,
+    this.totalTx = 0,
+  });
+
+  final int rxBps;
+  final int txBps;
+  final int totalRx;
+  final int totalTx;
+
+  int get totalBytes => totalRx + totalTx;
+
+  static String formatSpeed(int bps) {
+    if (bps < 512) return '0 КБ/с';
+    final kb = bps / 1024.0;
+    if (kb < 1000) return '${kb.round()} КБ/с';
+    final mb = kb / 1024.0;
+    return mb < 10 ? '${mb.toStringAsFixed(1)} МБ/с' : '${mb.round()} МБ/с';
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes Б';
+    final kb = bytes / 1024.0;
+    if (kb < 1024) return '${kb.toStringAsFixed(0)} КБ';
+    final mb = kb / 1024.0;
+    if (mb < 1024) return '${mb.toStringAsFixed(mb < 10 ? 1 : 0)} МБ';
+    final gb = mb / 1024.0;
+    return '${gb.toStringAsFixed(2)} ГБ';
+  }
+}
+
 /// VPN controls and deep links are shared with iOS. [isSupported] gates Android-only
 /// services such as the APK installer, notification island and per-app routing.
 class NativeStatusBridge {
@@ -92,6 +126,8 @@ class NativeStatusBridge {
   static bool _handlerInstalled = false;
   static void Function(NativeVpnSnapshot snap)? _vpnStateListener;
   static void Function(String uri)? _deepLinkListener;
+  static VoidCallback? _quickConnectListener;
+  static bool _pendingQuickConnect = false;
   static final Map<int, void Function(String id, int pingMs)> _urlTestListeners = {};
   static final List<String> _bufferedDeepLinks = [];
 
@@ -112,6 +148,13 @@ class NativeStatusBridge {
         _vpnStateListener?.call(
           const NativeVpnSnapshot(running: false, state: 'disconnected'),
         );
+      } else if (call.method == 'onQuickConnect') {
+        final listener = _quickConnectListener;
+        if (listener != null) {
+          listener();
+        } else {
+          _pendingQuickConnect = true;
+        }
       } else if (call.method == 'onDeepLink') {
         final uri = call.arguments?.toString().trim() ?? '';
         if (uri.isEmpty) return;
@@ -161,6 +204,22 @@ class NativeStatusBridge {
   static void detachDeepLinks(void Function(String uri) onLink) {
     if (_deepLinkListener == onLink) {
       _deepLinkListener = null;
+    }
+  }
+
+  static void listenQuickConnect(VoidCallback onQuickConnect) {
+    if (!isSupported) return;
+    _quickConnectListener = onQuickConnect;
+    _ensureChannelHandler();
+    if (_pendingQuickConnect) {
+      _pendingQuickConnect = false;
+      onQuickConnect();
+    }
+  }
+
+  static void detachQuickConnect(VoidCallback onQuickConnect) {
+    if (_quickConnectListener == onQuickConnect) {
+      _quickConnectListener = null;
     }
   }
 
@@ -241,6 +300,33 @@ class NativeStatusBridge {
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  static Future<TrafficStatsSnapshot?> getTrafficStats() async {
+    if (!isSupported) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getTrafficStats');
+      if (raw == null || raw['running'] != true) return null;
+      return TrafficStatsSnapshot(
+        rxBps: (raw['rxBps'] as num?)?.toInt() ?? 0,
+        txBps: (raw['txBps'] as num?)?.toInt() ?? 0,
+        totalRx: (raw['totalRx'] as num?)?.toInt() ?? 0,
+        totalTx: (raw['totalTx'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<List<String>> getCoreLogs() async {
+    if (!isSupported) return const [];
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('getCoreLogs');
+      if (raw == null) return const [];
+      return raw.map((e) => e.toString()).toList();
+    } catch (_) {
+      return const [];
     }
   }
 

@@ -878,4 +878,65 @@ void main() {
     final proxy = (cfg['outbounds'] as List).first as Map<String, dynamic>;
     expect(proxy['streamSettings']['realitySettings']['fingerprint'], 'randomized');
   });
+
+  test('v24_utls_and_hy2_quicparams_test: uTLS override and Xray v26 HY2 quicParams + udphop', () {
+    final s = FlozSettings(
+      tlsFingerprint: 'firefox',
+      hy2UpMbps: 40,
+      hy2DownMbps: 150,
+    );
+    final vless = ServerNode(
+      id: 'v24_1',
+      name: 'DE',
+      protocol: ProxyProtocol.vless,
+      host: 'de.example.com',
+      port: 443,
+      rawUri: 'vless://11111111-1111-1111-1111-111111111111@de.example.com:443?security=reality&sni=example.com&pbk=abc&fp=chrome#DE',
+      group: 'Вручную',
+      network: 'tcp',
+      security: 'reality',
+      sni: 'example.com',
+      uuidOrPass: '11111111-1111-1111-1111-111111111111',
+      publicKey: 'abc',
+      fingerprint: 'chrome',
+    );
+    final vCfg = jsonDecode(XrayConfigBuilder.buildJson(
+      active: vless,
+      servers: [vless],
+      mode: RoutingMode.rule,
+      settings: s,
+      pretty: false,
+    )) as Map<String, dynamic>;
+    final vProxy = (vCfg['outbounds'] as List).first as Map<String, dynamic>;
+    expect(vProxy['streamSettings']['realitySettings']['fingerprint'], 'firefox');
+
+    final hy2 = ServerNode(
+      id: 'v24_2',
+      name: 'FI HY2 Hop',
+      protocol: ProxyProtocol.hysteria2,
+      host: 'fi.example.com',
+      port: 443,
+      uuidOrPass: 'secret',
+      group: 'Вручную',
+      rawUri: 'hy2://secret@fi.example.com:443?sni=fi.example.com&obfs=salamander&obfs-password=obfs1&mport=20000-50000#FI',
+    );
+    final hCfg = jsonDecode(XrayConfigBuilder.buildJson(
+      active: hy2,
+      servers: [hy2],
+      mode: RoutingMode.rule,
+      settings: s,
+      pretty: false,
+    )) as Map<String, dynamic>;
+    final hProxy = (hCfg['outbounds'] as List).first as Map<String, dynamic>;
+    final fm = hProxy['streamSettings']['finalmask'] as Map<String, dynamic>;
+    expect(fm['quicParams']['congestion'], 'brutal');
+    expect(fm['quicParams']['brutalUp'], '40 mbps');
+    expect(fm['quicParams']['brutalDown'], '150 mbps');
+    final udpMasks = (fm['udp'] as List).cast<Map<String, dynamic>>();
+    expect(udpMasks.any((m) => m['type'] == 'salamander'), isTrue);
+    expect(
+      udpMasks.any((m) => m['type'] == 'udphop' && m['settings']['remotePorts'] == '20000-50000'),
+      isTrue,
+    );
+  });
 }
