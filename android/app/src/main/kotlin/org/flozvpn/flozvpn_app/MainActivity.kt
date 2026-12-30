@@ -800,7 +800,21 @@ class MainActivity : FlutterActivity() {
             val active = chunk.filter { !excludedTags.contains(it.second) }
             if (active.isEmpty()) return
 
-            val proxyPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use {
+            val proxyHost = run {
+                val rnd = java.security.SecureRandom()
+                var picked = "127.0.0.1"
+                for (i in 0 until 4) {
+                    val cand = "127.${2 + rnd.nextInt(252)}.${1 + rnd.nextInt(253)}.${2 + rnd.nextInt(252)}"
+                    try {
+                        ServerSocket(0, 1, InetAddress.getByName(cand)).use {
+                            picked = cand
+                            break
+                        }
+                    } catch (_: Throwable) {}
+                }
+                picked
+            }
+            val proxyPort = ServerSocket(0, 1, InetAddress.getByName(proxyHost)).use {
                 it.localPort
             }
 
@@ -957,7 +971,7 @@ class MainActivity : FlutterActivity() {
 
             val inbound = JSONObject()
                 .put("tag", "probe_in")
-                .put("listen", "127.0.0.1")
+                .put("listen", proxyHost)
                 .put("port", proxyPort)
                 .put("protocol", "socks")
                 .put(
@@ -1030,7 +1044,7 @@ class MainActivity : FlutterActivity() {
                     }
                     try {
                         Socket().use { s ->
-                            s.connect(InetSocketAddress("127.0.0.1", proxyPort), 80)
+                            s.connect(InetSocketAddress(proxyHost, proxyPort), 80)
                             ready = true
                         }
                         if (ready) break
@@ -1085,7 +1099,7 @@ class MainActivity : FlutterActivity() {
                         try {
                             if (staggerMs > 0L) Thread.sleep(staggerMs)
                             if (trackActive && activeUrlTestRunId.get() != runId) return@submit
-                            val ms = probeUnifiedDelay(proxyPort, tag, timeoutMs) {
+                            val ms = probeUnifiedDelay(proxyHost, proxyPort, tag, timeoutMs) {
                                 trackActive && activeUrlTestRunId.get() != runId
                             }
                             if (!trackActive || activeUrlTestRunId.get() == runId) {
@@ -1125,6 +1139,7 @@ class MainActivity : FlutterActivity() {
      *    Step 1 completes TLS + validates 204, Step 2 measures pure 1-RTT over the open TLS socket).
      */
     private fun probeUnifiedDelay(
+        proxyHost: String,
         proxyPort: Int,
         userTag: String,
         timeoutMs: Int,
@@ -1133,6 +1148,7 @@ class MainActivity : FlutterActivity() {
         val deadlineMs = System.currentTimeMillis() + timeoutMs.toLong()
 
         val cf80 = probeSocksTarget(
+            proxyHost = proxyHost,
             proxyPort = proxyPort,
             userTag = userTag,
             targetHost = "cp.cloudflare.com",
@@ -1149,6 +1165,7 @@ class MainActivity : FlutterActivity() {
         if (deadlineMs - System.currentTimeMillis() < 1100L) return -1
 
         val gstatic80 = probeSocksTarget(
+            proxyHost = proxyHost,
             proxyPort = proxyPort,
             userTag = userTag,
             targetHost = "www.gstatic.com",
@@ -1164,6 +1181,7 @@ class MainActivity : FlutterActivity() {
         if (deadlineMs - System.currentTimeMillis() < 1200L) return -1
 
         return probeSocksTarget(
+            proxyHost = proxyHost,
             proxyPort = proxyPort,
             userTag = userTag,
             targetHost = "cp.cloudflare.com",
@@ -1176,6 +1194,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun probeSocksTarget(
+        proxyHost: String,
         proxyPort: Int,
         userTag: String,
         targetHost: String,
@@ -1195,7 +1214,7 @@ class MainActivity : FlutterActivity() {
 
             rawSock = Socket().apply {
                 tcpNoDelay = true
-                connect(InetSocketAddress("127.0.0.1", proxyPort), minOf(initRem, 800))
+                connect(InetSocketAddress(proxyHost, proxyPort), minOf(initRem, 800))
                 soTimeout = initRem
             }
 

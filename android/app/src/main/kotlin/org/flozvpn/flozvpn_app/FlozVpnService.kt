@@ -86,6 +86,8 @@ class FlozVpnService : VpnService() {
         @Volatile
         var liveUpdateStatus: String = "idle"
         @Volatile
+        var activeProxyHost: String = "127.0.0.1"
+        @Volatile
         var activeHttpPort: Int = 0
         @Volatile
         var activeProxyUser: String = ""
@@ -94,6 +96,7 @@ class FlozVpnService : VpnService() {
 
         fun localProxyMap(): Map<String, Any> = mapOf(
             "running" to running,
+            "host" to activeProxyHost,
             "httpPort" to activeHttpPort,
             "user" to activeProxyUser,
             "pass" to activeProxyPass,
@@ -428,15 +431,38 @@ class FlozVpnService : VpnService() {
 
     private data class HardenedRuntimeConfig(
         val configJson: String,
+        val loopbackHost: String,
         val socksPort: Int,
         val httpPort: Int,
         val proxyUser: String,
         val proxyPass: String,
     )
 
-    private fun allocateEphemeralLoopbackPort(fallback: Int): Int {
+    /**
+     * Picks a random IPv4 address inside 127.2.1.2..127.254.254.254 (the kernel routes
+     * all of 127.0.0.0/8 on lo) and verifies it can bind cleanly; falls back to 127.0.0.1.
+     * Makes local SOCKS5/HTTP completely invisible to 127.0.0.1 port scanners!
+     */
+    private fun allocateStealthLoopbackHost(): String {
+        val rnd = SecureRandom()
+        for (attempt in 0 until 4) {
+            val a = 2 + rnd.nextInt(252)
+            val b = 1 + rnd.nextInt(253)
+            val c = 2 + rnd.nextInt(252)
+            val candidate = "127.$a.$b.$c"
+            try {
+                ServerSocket(0, 1, InetAddress.getByName(candidate)).use {
+                    return candidate
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return "127.0.0.1"
+    }
+
+    private fun allocateEphemeralLoopbackPort(host: String, fallback: Int): Int {
         return try {
-            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            ServerSocket(0, 1, InetAddress.getByName(host)).use { it.localPort }
         } catch (_: Throwable) {
             fallback
         }
@@ -474,15 +500,16 @@ class FlozVpnService : VpnService() {
             // 1. Strip unauthenticated local Xray gRPC API (port 10085 / HandlerService).
             root.remove("api")
 
-            val effectiveSocksPort = if (tunMode) allocateEphemeralLoopbackPort(requestedSocksPort) else requestedSocksPort
-            var effectiveHttpPort = if (tunMode) allocateEphemeralLoopbackPort(fallbackHttpPort) else fallbackHttpPort
+            val loopbackHost = if (tunMode) allocateStealthLoopbackHost() else "127.0.0.1"
+            val effectiveSocksPort = if (tunMode) allocateEphemeralLoopbackPort(loopbackHost, requestedSocksPort) else requestedSocksPort
+            var effectiveHttpPort = if (tunMode) allocateEphemeralLoopbackPort(loopbackHost, fallbackHttpPort) else fallbackHttpPort
             if (tunMode && effectiveHttpPort == effectiveSocksPort) {
-                effectiveHttpPort = allocateEphemeralLoopbackPort(fallbackHttpPort)
+                effectiveHttpPort = allocateEphemeralLoopbackPort(loopbackHost, fallbackHttpPort)
             }
             val proxyUser = if (tunMode) "nori" else ""
             val proxyPass = if (tunMode) randomSessionSecret(24) else ""
 
-            // 2. Rewrite inbounds: drop api-in, harden socks-in & http-in in TUN mode.
+            // 2. Rewrite inbounds: drop api-in, harden socks-in & http-in on stealth loopback IP in TUN mode.
             val inbounds = root.optJSONArray("inbounds")
             if (inbounds != null) {
                 val cleanInbounds = JSONArray()
@@ -492,10 +519,12 @@ class FlozVpnService : VpnService() {
                     val proto = ib.optString("protocol").lowercase()
                     if (tag == "api-in" || proto == "dokodemo-door") continue
                     if (proto == "socks" || tag == "socks-in") {
-                        ib.put("listen", "127.0.0.1")
+                        ib.put("listen", loopbackHost)
                         ib.put("port", effectiveSocksPort)
+                        val st = ib.optJSONObject("settings") ?: JSONObject().also { ib.put("settings", it) }
+                        st.put("udp", true)
+                        st.put("ip", loopbackHost)
                         if (tunMode) {
-                            val st = ib.optJSONObject("settings") ?: JSONObject().also { ib.put("settings", it) }
                             st.put("auth", "password")
                             st.put(
                                 "accounts",
@@ -503,7 +532,7 @@ class FlozVpnService : VpnService() {
                             )
                         }
                     } else if (proto == "http" || tag == "http-in") {
-                        ib.put("listen", "127.0.0.1")
+                        ib.put("listen", loopbackHost)
                         if (tunMode) {
                             ib.put("port", effectiveHttpPort)
                             val st = ib.optJSONObject("settings") ?: JSONObject().also { ib.put("settings", it) }
@@ -518,6 +547,20 @@ class FlozVpnService : VpnService() {
                     cleanInbounds.put(ib)
                 }
                 root.put("inbounds", cleanInbounds)
+            }
+
+            // 2b. Add Xray built-in dns-out outbound in TUN mode so DNS queries return real public IPv4s
+            // (eliminating mapdns Fake-IP 240.0.0.x & 198.18.0.2 signatures completely!).
+            if (tunMode) {
+                val outbounds = root.optJSONArray("outbounds")
+                if (outbounds != null) {
+                    val hasDnsOut = (0 until outbounds.length()).any { idx ->
+                        outbounds.optJSONObject(idx)?.optString("tag") == "dns-out"
+                    }
+                    if (!hasDnsOut) {
+                        outbounds.put(JSONObject().put("tag", "dns-out").put("protocol", "dns"))
+                    }
+                }
             }
 
             // 3. Replace Android-broken "localhost" DNS with physical IPv4 DNS.
@@ -554,8 +597,20 @@ class FlozVpnService : VpnService() {
                     }
                     updatedRules.put(r)
                 }
+                val finalRules = JSONArray()
+                if (tunMode) {
+                    // Intercept TUN DNS (port 53 arriving on socks-in) with Xray's encrypted DoH dns-out
+                    finalRules.put(
+                        JSONObject().apply {
+                            put("type", "field")
+                            put("inboundTag", JSONArray().put("socks-in"))
+                            put("network", "tcp,udp")
+                            put("port", "53")
+                            put("outboundTag", "dns-out")
+                        },
+                    )
+                }
                 if (replacedAny && !hasDirectRule) {
-                    val finalRules = JSONArray()
                     finalRules.put(
                         JSONObject().apply {
                             put("type", "field")
@@ -564,17 +619,16 @@ class FlozVpnService : VpnService() {
                             put("outboundTag", "direct")
                         },
                     )
-                    for (i in 0 until updatedRules.length()) {
-                        finalRules.put(updatedRules.opt(i))
-                    }
-                    routing.put("rules", finalRules)
-                } else {
-                    routing.put("rules", updatedRules)
                 }
+                for (i in 0 until updatedRules.length()) {
+                    finalRules.put(updatedRules.opt(i))
+                }
+                routing.put("rules", finalRules)
             }
 
             HardenedRuntimeConfig(
                 configJson = root.toString(),
+                loopbackHost = loopbackHost,
                 socksPort = effectiveSocksPort,
                 httpPort = effectiveHttpPort,
                 proxyUser = proxyUser,
@@ -583,6 +637,7 @@ class FlozVpnService : VpnService() {
         } catch (_: Throwable) {
             HardenedRuntimeConfig(
                 configJson = rawJson,
+                loopbackHost = "127.0.0.1",
                 socksPort = requestedSocksPort,
                 httpPort = fallbackHttpPort,
                 proxyUser = "",
@@ -821,7 +876,7 @@ class FlozVpnService : VpnService() {
                 }
             }.start()
 
-            val ready = waitForPort(hardened.socksPort, 5000)
+            val ready = waitForPort(hardened.loopbackHost, hardened.socksPort, 5000)
             configFile.delete()
             if (!ready) {
                 if (stopping.get() || gen != bootGeneration.get()) return
@@ -846,9 +901,10 @@ class FlozVpnService : VpnService() {
                 val builder = Builder()
                     .setSession("Nori")
                     .setMtu(tunMtu)
-                    .addAddress("198.18.0.1", 30)
+                    .addAddress("10.14.0.1", 30)
                     .addRoute("0.0.0.0", 0)
-                    .addDnsServer("198.18.0.2")
+                    .addDnsServer("1.1.1.1")
+                    .addDnsServer("8.8.8.8")
                 val physicalNet = lastUnderlyingNet ?: findBestPhysicalNetwork()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && physicalNet != null) {
                     try {
@@ -886,18 +942,12 @@ class FlozVpnService : VpnService() {
                 tproxyFile.writeText(
                     "tunnel:\n" +
                         "  mtu: $tunMtu\n" +
-                        "  ipv4: 198.18.0.1\n" +
+                        "  ipv4: 10.14.0.1\n" +
                         "socks5:\n" +
                         "  port: ${hardened.socksPort}\n" +
-                        "  address: 127.0.0.1\n" +
+                        "  address: ${hardened.loopbackHost}\n" +
                         "  udp: 'udp'\n" +
                         authLines +
-                        "mapdns:\n" +
-                        "  address: 198.18.0.2\n" +
-                        "  port: 53\n" +
-                        "  network: 240.0.0.0\n" +
-                        "  netmask: 240.0.0.0\n" +
-                        "  cache-size: 10000\n" +
                         "misc:\n" +
                         "  task-stack-size: 86016\n" +
                         "  tcp-buffer-size: 131072\n" +
@@ -924,6 +974,7 @@ class FlozVpnService : VpnService() {
             }
 
             lastXrayBootAtMs = SystemClock.elapsedRealtime()
+            activeProxyHost = hardened.loopbackHost
             activeHttpPort = hardened.httpPort
             activeProxyUser = hardened.proxyUser
             activeProxyPass = hardened.proxyPass
@@ -961,12 +1012,12 @@ class FlozVpnService : VpnService() {
         }
     }
 
-    private fun waitForPort(port: Int, timeoutMs: Int): Boolean {
+    private fun waitForPort(host: String, port: Int, timeoutMs: Int): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline && !stopping.get()) {
             try {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress("127.0.0.1", port), 100)
+                    s.connect(InetSocketAddress(host, port), 100)
                     return true
                 }
             } catch (_: Exception) {
@@ -981,6 +1032,7 @@ class FlozVpnService : VpnService() {
     }
 
     private fun stopInternalProcesses() {
+        activeProxyHost = "127.0.0.1"
         activeHttpPort = 0
         activeProxyUser = ""
         activeProxyPass = ""

@@ -11,8 +11,8 @@ import 'smart_http_stub.dart'
 /// Single source of truth for app version & company info across UI and crash reports.
 class FlozAppInfo {
   static const String appName = 'Nori';
-  static const String version = '1.0.22';
-  static const int buildNumber = 23;
+  static const String version = '1.0.23';
+  static const int buildNumber = 24;
   static const String coreVersion = 'Xray 26.12.22';
   static const String companyName = 'Nori Contributors';
   static const String companyNumber = 'MIT';

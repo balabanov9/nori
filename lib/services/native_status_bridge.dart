@@ -71,11 +71,13 @@ class LocalProxyInfo {
   const LocalProxyInfo({
     required this.running,
     required this.httpPort,
+    this.host = '127.0.0.1',
     this.user = '',
     this.pass = '',
   });
 
   final bool running;
+  final String host;
   final int httpPort;
   final String user;
   final String pass;
@@ -229,8 +231,10 @@ class NativeStatusBridge {
     try {
       final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getLocalProxyInfo');
       if (raw == null) return null;
+      final rawHost = raw['host']?.toString().trim() ?? '';
       return LocalProxyInfo(
         running: raw['running'] == true,
+        host: rawHost.isNotEmpty ? rawHost : '127.0.0.1',
         httpPort: (raw['httpPort'] as num?)?.toInt() ?? 0,
         user: raw['user']?.toString() ?? '',
         pass: raw['pass']?.toString() ?? '',

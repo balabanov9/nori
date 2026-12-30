@@ -137,13 +137,16 @@ Future<ServiceCheckResult> checkServiceImpl(
       final lp = NativeStatusBridge.isSupported
           ? await NativeStatusBridge.getLocalProxyInfo()
           : null;
+      final effHost = (lp != null && lp.running && lp.host.isNotEmpty)
+          ? lp.host
+          : '127.0.0.1';
       final effPort = (lp != null && lp.running && lp.httpPort > 0)
           ? lp.httpPort
           : httpProxyPort;
-      client.findProxy = (_) => 'PROXY 127.0.0.1:$effPort';
+      client.findProxy = (_) => 'PROXY $effHost:$effPort';
       if (lp != null && lp.hasAuth) {
         final c = client;
-        c.addProxyCredentials('127.0.0.1', effPort, '', HttpClientBasicCredentials(lp.user, lp.pass));
+        c.addProxyCredentials(effHost, effPort, '', HttpClientBasicCredentials(lp.user, lp.pass));
         c.authenticateProxy = (host, port, scheme, realm) async {
           c.addProxyCredentials(host, port, realm ?? '', HttpClientBasicCredentials(lp.user, lp.pass));
           return true;
@@ -234,13 +237,16 @@ Future<String?> fetchExitIpImpl({int? httpProxyPort}) async {
       final lp = NativeStatusBridge.isSupported
           ? await NativeStatusBridge.getLocalProxyInfo()
           : null;
+      final effHost = (lp != null && lp.running && lp.host.isNotEmpty)
+          ? lp.host
+          : '127.0.0.1';
       final effPort = (lp != null && lp.running && lp.httpPort > 0)
           ? lp.httpPort
           : httpProxyPort;
-      client.findProxy = (_) => 'PROXY 127.0.0.1:$effPort';
+      client.findProxy = (_) => 'PROXY $effHost:$effPort';
       if (lp != null && lp.hasAuth) {
         final c = client;
-        c.addProxyCredentials('127.0.0.1', effPort, '', HttpClientBasicCredentials(lp.user, lp.pass));
+        c.addProxyCredentials(effHost, effPort, '', HttpClientBasicCredentials(lp.user, lp.pass));
         c.authenticateProxy = (host, port, scheme, realm) async {
           c.addProxyCredentials(host, port, realm ?? '', HttpClientBasicCredentials(lp.user, lp.pass));
           return true;

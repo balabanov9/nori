@@ -23,15 +23,16 @@ Future<SmartHttpResponse> _viaLocalProxy({
   required Map<String, String> headers,
   String? body,
   required Duration timeout,
+  String proxyHost = '127.0.0.1',
   required int httpProxyPort,
   String proxyUser = '',
   String proxyPass = '',
 }) async {
   final client = HttpClient()..connectionTimeout = timeout;
-  client.findProxy = (_) => 'PROXY 127.0.0.1:$httpProxyPort';
+  client.findProxy = (_) => 'PROXY $proxyHost:$httpProxyPort';
   if (proxyUser.isNotEmpty && proxyPass.isNotEmpty) {
     client.addProxyCredentials(
-      '127.0.0.1',
+      proxyHost,
       httpProxyPort,
       '',
       HttpClientBasicCredentials(proxyUser, proxyPass),
@@ -105,6 +106,7 @@ Future<SmartHttpResponse> smartGetResponseImpl(
         uri: uri,
         headers: headers,
         timeout: proxyTimeout,
+        proxyHost: localProxy?.host ?? '127.0.0.1',
         httpProxyPort: effPort,
         proxyUser: localProxy?.user ?? '',
         proxyPass: localProxy?.pass ?? '',
@@ -167,6 +169,7 @@ Future<SmartHttpResponse> smartPostResponseImpl(
         headers: headers,
         body: body,
         timeout: proxyTimeout,
+        proxyHost: localProxy?.host ?? '127.0.0.1',
         httpProxyPort: effPort,
         proxyUser: localProxy?.user ?? '',
         proxyPass: localProxy?.pass ?? '',
