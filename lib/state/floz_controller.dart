@@ -758,8 +758,23 @@ class FlozController extends ChangeNotifier {
         apiPort: settings.apiPort,
       );
 
-  Future<XrayProbeStatus> _probeCore() async =>
-      NativeStatusBridge.isIOS ? _iosStatus : _core.probe();
+  Future<XrayProbeStatus> _probeCore() async {
+    if (NativeStatusBridge.isIOS) return _iosStatus;
+    if (NativeStatusBridge.isSupported) {
+      final lp = await NativeStatusBridge.getLocalProxyInfo();
+      if (lp != null && lp.running) {
+        return XrayProbeStatus(
+          socksUp: true,
+          httpUp: lp.httpPort > 0,
+          apiUp: false,
+          label: lp.hasAuth
+              ? 'Xray активен · защищённый локальный туннель'
+              : 'Xray активен · SOCKS :${settings.socksPort} / HTTP :${lp.httpPort}',
+        );
+      }
+    }
+    return _core.probe();
+  }
 
   XrayProbeStatus get _iosStatus {
     final running = status == TunnelStatus.connected;
@@ -999,7 +1014,7 @@ class FlozController extends ChangeNotifier {
         notifyListeners();
         final earlyGate = Completer<void>();
         final probeDone = pingAll(
-          timeoutMs: 3000,
+          timeoutMs: 3500,
           onFastCandidateReady: () {
             if (!earlyGate.isCompleted) earlyGate.complete();
           },
@@ -1411,7 +1426,8 @@ class FlozController extends ChangeNotifier {
               'outboundJson': XrayConfigBuilder.buildOutboundJson(node, settings),
             },
           ],
-          timeoutMs: 3500,
+          timeoutMs: 4500,
+          fragmentMode: settings.fragmentMode,
         );
         if (res != null && res.containsKey(node.id)) {
           node.pingMs = res[node.id];
@@ -1438,7 +1454,7 @@ class FlozController extends ChangeNotifier {
   /// - Fires [onFastCandidateReady] early once a low-latency primary node responds so
   ///   fast-connect starts in ~0.5–1.5s without waiting for dead servers to time out.
   Future<void> pingAll({
-    int timeoutMs = 3500,
+    int timeoutMs = 5000,
     VoidCallback? onFastCandidateReady,
   }) async {
     final target = visibleServers;
@@ -1523,6 +1539,7 @@ class FlozController extends ChangeNotifier {
         xrayResults = await NativeStatusBridge.urlTestNodes(
           payload,
           timeoutMs: timeoutMs,
+          fragmentMode: settings.fragmentMode,
           runId: runId,
           onProgress: recordScore,
         );

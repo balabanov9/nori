@@ -67,6 +67,22 @@ class DisplayPerfInfo {
   final double maxRefreshRate;
 }
 
+class LocalProxyInfo {
+  const LocalProxyInfo({
+    required this.running,
+    required this.httpPort,
+    this.user = '',
+    this.pass = '',
+  });
+
+  final bool running;
+  final int httpPort;
+  final String user;
+  final String pass;
+
+  bool get hasAuth => user.isNotEmpty && pass.isNotEmpty;
+}
+
 /// VPN controls and deep links are shared with iOS. [isSupported] gates Android-only
 /// services such as the APK installer, notification island and per-app routing.
 class NativeStatusBridge {
@@ -204,6 +220,23 @@ class NativeStatusBridge {
       return await _channel.invokeMethod<bool>('isVpnRunning') ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Returns ephemeral localhost HTTP proxy port & per-session credentials on Android.
+  static Future<LocalProxyInfo?> getLocalProxyInfo() async {
+    if (!isSupported) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getLocalProxyInfo');
+      if (raw == null) return null;
+      return LocalProxyInfo(
+        running: raw['running'] == true,
+        httpPort: (raw['httpPort'] as num?)?.toInt() ?? 0,
+        user: raw['user']?.toString() ?? '',
+        pass: raw['pass']?.toString() ?? '',
+      );
+    } catch (_) {
+      return null;
     }
   }
 
@@ -373,7 +406,8 @@ class NativeStatusBridge {
   /// Returns null on unsupported platforms or if the test core failed to start.
   static Future<Map<String, int>?> urlTestNodes(
     List<Map<String, String>> nodes, {
-    int timeoutMs = 3500,
+    int timeoutMs = 5000,
+    String fragmentMode = 'off',
     int? runId,
     void Function(String id, int pingMs)? onProgress,
   }) async {
@@ -389,6 +423,7 @@ class NativeStatusBridge {
         {
           'nodes': nodes,
           'timeoutMs': timeoutMs,
+          'fragmentMode': fragmentMode,
           'runId': effectiveRunId,
         },
       );

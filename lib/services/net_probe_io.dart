@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../models/floz_models.dart';
+import 'native_status_bridge.dart';
 
 /// Pre-resolves [host] BEFORE starting the RTT stopwatch so DNS lookup latency
 /// never pollutes server ping. Uses an optional per-batch [dnsCache] to avoid
@@ -133,7 +134,21 @@ Future<ServiceCheckResult> checkServiceImpl(
   try {
     client = HttpClient()..connectionTimeout = timeout;
     if (viaProxy) {
-      client.findProxy = (_) => 'PROXY 127.0.0.1:$httpProxyPort';
+      final lp = NativeStatusBridge.isSupported
+          ? await NativeStatusBridge.getLocalProxyInfo()
+          : null;
+      final effPort = (lp != null && lp.running && lp.httpPort > 0)
+          ? lp.httpPort
+          : httpProxyPort;
+      client.findProxy = (_) => 'PROXY 127.0.0.1:$effPort';
+      if (lp != null && lp.hasAuth) {
+        final c = client;
+        c.addProxyCredentials('127.0.0.1', effPort, '', HttpClientBasicCredentials(lp.user, lp.pass));
+        c.authenticateProxy = (host, port, scheme, realm) async {
+          c.addProxyCredentials(host, port, realm ?? '', HttpClientBasicCredentials(lp.user, lp.pass));
+          return true;
+        };
+      }
     }
     final req = await client.getUrl(Uri.parse(target.url)).timeout(timeout);
     req.followRedirects = false;
@@ -216,7 +231,21 @@ Future<String?> fetchExitIpImpl({int? httpProxyPort}) async {
   try {
     client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     if (httpProxyPort != null) {
-      client.findProxy = (_) => 'PROXY 127.0.0.1:$httpProxyPort';
+      final lp = NativeStatusBridge.isSupported
+          ? await NativeStatusBridge.getLocalProxyInfo()
+          : null;
+      final effPort = (lp != null && lp.running && lp.httpPort > 0)
+          ? lp.httpPort
+          : httpProxyPort;
+      client.findProxy = (_) => 'PROXY 127.0.0.1:$effPort';
+      if (lp != null && lp.hasAuth) {
+        final c = client;
+        c.addProxyCredentials('127.0.0.1', effPort, '', HttpClientBasicCredentials(lp.user, lp.pass));
+        c.authenticateProxy = (host, port, scheme, realm) async {
+          c.addProxyCredentials(host, port, realm ?? '', HttpClientBasicCredentials(lp.user, lp.pass));
+          return true;
+        };
+      }
     }
     final req = await client
         .getUrl(Uri.parse('https://api.ipify.org?format=json'))

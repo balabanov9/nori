@@ -848,4 +848,34 @@ void main() {
     expect(FestiveSeason.isDecember(DateTime(2026, 11, 30, 23, 59)), isFalse);
     expect(FestiveSeason.isDecember(DateTime(2026, 7, 15)), isFalse);
   });
+
+  test('v22_anti_tspu_fingerprint_test: replaces TSPU-flagged qq/360 fingerprints with randomized', () {
+    final settings = FlozSettings();
+    final qqNode = ServerNode(
+      id: 'qq1',
+      name: 'QQ REALITY',
+      protocol: ProxyProtocol.vless,
+      host: 'de.example.com',
+      port: 443,
+      rawUri: 'vless://11111111-1111-1111-1111-111111111111@de.example.com:443?security=reality&sni=example.com&pbk=abc&fp=qq#QQ',
+      group: 'Вручную',
+      network: 'tcp',
+      security: 'reality',
+      sni: 'example.com',
+      uuidOrPass: '11111111-1111-1111-1111-111111111111',
+      publicKey: 'abc',
+      fingerprint: 'qq',
+    );
+    final cfg = jsonDecode(
+      XrayConfigBuilder.buildJson(
+        active: qqNode,
+        servers: [qqNode],
+        mode: RoutingMode.rule,
+        settings: settings,
+        pretty: false,
+      ),
+    ) as Map<String, dynamic>;
+    final proxy = (cfg['outbounds'] as List).first as Map<String, dynamic>;
+    expect(proxy['streamSettings']['realitySettings']['fingerprint'], 'randomized');
+  });
 }

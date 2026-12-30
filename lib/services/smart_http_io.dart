@@ -24,9 +24,28 @@ Future<SmartHttpResponse> _viaLocalProxy({
   String? body,
   required Duration timeout,
   required int httpProxyPort,
+  String proxyUser = '',
+  String proxyPass = '',
 }) async {
   final client = HttpClient()..connectionTimeout = timeout;
   client.findProxy = (_) => 'PROXY 127.0.0.1:$httpProxyPort';
+  if (proxyUser.isNotEmpty && proxyPass.isNotEmpty) {
+    client.addProxyCredentials(
+      '127.0.0.1',
+      httpProxyPort,
+      '',
+      HttpClientBasicCredentials(proxyUser, proxyPass),
+    );
+    client.authenticateProxy = (host, port, scheme, realm) async {
+      client.addProxyCredentials(
+        host,
+        port,
+        realm ?? '',
+        HttpClientBasicCredentials(proxyUser, proxyPass),
+      );
+      return true;
+    };
+  }
   try {
     final HttpClientRequest req = method == 'POST'
         ? await client.postUrl(uri).timeout(timeout)
@@ -67,8 +86,16 @@ Future<SmartHttpResponse> smartGetResponseImpl(
   Duration timeout = const Duration(seconds: 12),
   int httpProxyPort = 10809,
 }) async {
-  final vpnOn = NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning();
+  final localProxy = NativeStatusBridge.isSupported
+      ? await NativeStatusBridge.getLocalProxyInfo()
+      : null;
+  final vpnOn = localProxy != null
+      ? localProxy.running
+      : (NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning());
   if (vpnOn) {
+    final effPort = (localProxy != null && localProxy.httpPort > 0)
+        ? localProxy.httpPort
+        : httpProxyPort;
     final proxyTimeout = timeout > const Duration(seconds: 9)
         ? const Duration(seconds: 9)
         : timeout;
@@ -78,7 +105,9 @@ Future<SmartHttpResponse> smartGetResponseImpl(
         uri: uri,
         headers: headers,
         timeout: proxyTimeout,
-        httpProxyPort: httpProxyPort,
+        httpProxyPort: effPort,
+        proxyUser: localProxy?.user ?? '',
+        proxyPass: localProxy?.pass ?? '',
       );
       if (proxied.statusCode >= 200 && proxied.statusCode < 300) {
         return proxied;
@@ -118,8 +147,16 @@ Future<SmartHttpResponse> smartPostResponseImpl(
   Duration timeout = const Duration(seconds: 7),
   int httpProxyPort = 10809,
 }) async {
-  final vpnOn = NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning();
+  final localProxy = NativeStatusBridge.isSupported
+      ? await NativeStatusBridge.getLocalProxyInfo()
+      : null;
+  final vpnOn = localProxy != null
+      ? localProxy.running
+      : (NativeStatusBridge.isSupported && await NativeStatusBridge.isVpnRunning());
   if (vpnOn) {
+    final effPort = (localProxy != null && localProxy.httpPort > 0)
+        ? localProxy.httpPort
+        : httpProxyPort;
     final proxyTimeout = timeout > const Duration(seconds: 8)
         ? const Duration(seconds: 8)
         : timeout;
@@ -130,7 +167,9 @@ Future<SmartHttpResponse> smartPostResponseImpl(
         headers: headers,
         body: body,
         timeout: proxyTimeout,
-        httpProxyPort: httpProxyPort,
+        httpProxyPort: effPort,
+        proxyUser: localProxy?.user ?? '',
+        proxyPass: localProxy?.pass ?? '',
       );
       if (proxied.statusCode >= 200 && proxied.statusCode < 300) {
         return proxied;

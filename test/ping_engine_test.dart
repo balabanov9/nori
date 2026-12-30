@@ -153,4 +153,40 @@ void main() {
     expect(ctrl.isPingingNode(node.id), isFalse);
     expect(node.pingMs, greaterThan(0));
   });
+
+  test('forwards fragmentMode and timeoutMs to native urlTestNodes', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    Map<dynamic, dynamic>? capturedArgs;
+
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'urlTestNodes') {
+        capturedArgs = call.arguments as Map;
+        return {'n1': 64};
+      }
+      return null;
+    });
+
+    final ctrl = FlozController(seedDemo: false);
+    addTearDown(ctrl.dispose);
+    ctrl.settings.haptics = false;
+    ctrl.settings.fragmentMode = 'strong';
+    ctrl.servers = [
+      ServerNode(
+        id: 'n1',
+        name: 'Германия',
+        protocol: ProxyProtocol.vless,
+        host: 'de.example.com',
+        port: 443,
+        rawUri: 'vless://11111111-1111-1111-1111-111111111111@de.example.com:443?security=reality&sni=example.com&pbk=abc#DE',
+        group: 'Вручную',
+      ),
+    ];
+    ctrl.activeServerId = 'n1';
+
+    await ctrl.pingOne(ctrl.servers.first, save: false);
+    expect(capturedArgs, isNotNull);
+    expect(capturedArgs!['fragmentMode'], 'strong');
+    expect(capturedArgs!['timeoutMs'], 4500);
+    expect(ctrl.servers.first.pingMs, 64);
+  });
 }

@@ -7,13 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
-import android.util.Base64
 import android.view.Display
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -21,9 +23,12 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedInputStream
 import java.io.BufferedReader
+import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -216,6 +221,10 @@ class MainActivity : FlutterActivity() {
 
                 "getVpnState" -> {
                     result.success(FlozVpnService.snapshotMap())
+                }
+
+                "getLocalProxyInfo" -> {
+                    result.success(FlozVpnService.localProxyMap())
                 }
 
                 "getDisplayPerfInfo" -> {
@@ -477,7 +486,8 @@ class MainActivity : FlutterActivity() {
 
                 "urlTestNodes" -> {
                     val rawList = call.argument<List<Map<String, Any?>>>("nodes") ?: emptyList()
-                    val timeoutMs = (call.argument<Int>("timeoutMs") ?: 3500).coerceIn(1200, 8000)
+                    val timeoutMs = (call.argument<Int>("timeoutMs") ?: 5000).coerceIn(1500, 10000)
+                    val fragmentMode = (call.argument<String>("fragmentMode") ?: "off").trim().lowercase()
                     val runId = call.argument<Int>("runId") ?: activeUrlTestRunId.incrementAndGet()
                     if (rawList.isEmpty()) {
                         result.success(emptyMap<String, Int>())
@@ -496,6 +506,7 @@ class MainActivity : FlutterActivity() {
                             runXrayUrlTest(
                                 items = rawList,
                                 timeoutMs = timeoutMs,
+                                fragmentMode = fragmentMode,
                                 runId = effectiveRunId,
                                 trackActive = isBatch,
                             )
@@ -584,17 +595,139 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun findBestPhysicalNetwork(): Network? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val active = cm.activeNetwork
+            val activeCaps = if (active != null) cm.getNetworkCapabilities(active) else null
+            if (active != null &&
+                activeCaps != null &&
+                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ) {
+                active
+            } else {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.firstOrNull { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    caps != null &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun resolvePhysicalIpv4Dns(network: Network?): String {
+        val fallback = "77.88.8.8"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return fallback
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val targetNet = network ?: findBestPhysicalNetwork() ?: return fallback
+            val lp = cm.getLinkProperties(targetNet) ?: return fallback
+            lp.dnsServers
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .firstOrNull { ip ->
+                    ip.isNotBlank() &&
+                        !ip.startsWith("127.") &&
+                        !ip.startsWith("198.18.") &&
+                        !ip.startsWith("0.")
+                } ?: fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    private fun isDomainHost(host: String): Boolean {
+        if (host.isBlank() || host.contains(':')) return false
+        return !Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""").matches(host)
+    }
+
+    private fun extractOutboundHost(ob: JSONObject): String {
+        val settings = ob.optJSONObject("settings") ?: return ""
+        val vnext = settings.optJSONArray("vnext")
+        if (vnext != null && vnext.length() > 0) {
+            val first = vnext.optJSONObject(0)
+            val addr = first?.optString("address").orEmpty().ifEmpty { first?.optString("server").orEmpty() }
+            if (addr.isNotBlank()) return addr.trim()
+        }
+        val servers = settings.optJSONArray("servers")
+        if (servers != null && servers.length() > 0) {
+            val first = servers.optJSONObject(0)
+            val addr = first?.optString("address").orEmpty().ifEmpty { first?.optString("server").orEmpty() }
+            if (addr.isNotBlank()) return addr.trim()
+        }
+        val flat = settings.optString("address").ifEmpty { settings.optString("server") }
+        return flat.trim()
+    }
+
     /**
-     * FlClashX / Mihomo-style unified-delay URL-test over a single temporary libxray.so instance:
-     * - Single local HTTP inbound with per-node `accounts` + `user` routing (1 port instead of N -> instant startup).
-     * - Persistent raw TCP `CONNECT` tunnel per node + 2 HTTP/1.1 keep-alive requests on the exact same socket:
-     *   req #1 warms up the full proxy tunnel & validates HTTP 204/200; req #2 measures pure steady-state RTT.
-     * - Automatic fallback across `www.gstatic.com:80` -> `cp.cloudflare.com:80` -> `www.gstatic.com:443` (TLS).
-     * - Streams every node's result live via `onUrlTestProgress` and supports instant cancellation.
+     * Pre-resolves unique proxy server domain names using Android's physical network
+     * resolver (`NET_CAPABILITY_NOT_VPN`) so Xray-core's internal DNS hits an in-memory
+     * `dns.hosts` map in <0.1 ms with zero `/etc/resolv.conf` / `127.0.0.1:53` failures
+     * and zero DNS latency skewing ping numbers.
+     */
+    private fun preResolveHosts(domains: Set<String>, physicalNet: Network?): Map<String, String> {
+        if (domains.isEmpty()) return emptyMap()
+        val resolved = ConcurrentHashMap<String, String>()
+        val list = domains.toList()
+        val workers = minOf(list.size, 8)
+        val pool = Executors.newFixedThreadPool(workers)
+        val latch = CountDownLatch(list.size)
+        for (domain in list) {
+            pool.submit {
+                try {
+                    val addrs: Array<InetAddress> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && physicalNet != null) {
+                        try {
+                            physicalNet.getAllByName(domain)
+                        } catch (_: Throwable) {
+                            InetAddress.getAllByName(domain)
+                        }
+                    } else {
+                        InetAddress.getAllByName(domain)
+                    }
+                    val ipv4 = addrs.firstOrNull { it is Inet4Address }?.hostAddress
+                    if (!ipv4.isNullOrBlank() && !ipv4.startsWith("127.") && !ipv4.startsWith("198.18.")) {
+                        resolved[domain] = ipv4
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(1500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        } finally {
+            pool.shutdownNow()
+        }
+        return resolved
+    }
+
+    /**
+     * Xray-core real-delay engine (v2rayNG / Mihomo unified-delay best practices):
+     * - Physical Android DNS + pre-resolved `dns.hosts` (eliminates Android Go `/etc/resolv.conf`
+     *   `127.0.0.1:53` ECONNREFUSED bug when `sockopt.domainStrategy = UseIPv4`).
+     * - `"direct"` placed FIRST in `outbounds[0]` + explicit `dns_out -> direct` rule (prevents
+     *   Xray internal DNS routing loops through `n_0`).
+     * - Single local SOCKS5 inbound (`auth: password`) with per-node `user` routing: pure
+     *   transparent TCP stream without HTTP proxy header quirks.
+     * - Optional `fragment` / `fragment-reality` outbounds matching user's anti-DPI setting.
+     * - Automatic binary bisection if a malformed node breaks Xray boot (never silently falls
+     *   back to fake TCPing for the rest of the subscription).
+     * - Strict HTTP 204 unified delay against `cp.cloudflare.com:80` -> `www.gstatic.com:80` ->
+     *   `cp.cloudflare.com:443` (TLS): req #1 warms up & validates real proxy exit; req #2 on
+     *   the same open keep-alive socket measures true 1-RTT steady-state ping.
      */
     private fun runXrayUrlTest(
         items: List<Map<String, Any?>>,
         timeoutMs: Int,
+        fragmentMode: String,
         runId: Int,
         trackActive: Boolean,
     ): Map<String, Int>? {
@@ -605,12 +738,17 @@ class MainActivity : FlutterActivity() {
         val xrayDir = File(filesDir, "xray").apply { mkdirs() }
         val results = ConcurrentHashMap<String, Int>()
         val validItems = mutableListOf<Triple<String, String, JSONObject>>()
+        val domainsToResolve = mutableSetOf<String>()
+
         for (m in items) {
             val id = m["id"]?.toString()?.trim().orEmpty()
             val outRaw = m["outboundJson"]?.toString()?.trim().orEmpty()
             if (id.isEmpty() || outRaw.isEmpty()) continue
             try {
-                validItems.add(Triple(id, "n_${validItems.size}", JSONObject(outRaw)))
+                val ob = JSONObject(outRaw)
+                val host = extractOutboundHost(ob)
+                if (isDomainHost(host)) domainsToResolve.add(host)
+                validItems.add(Triple(id, "n_${validItems.size}", ob))
             } catch (_: Throwable) {
                 results[id] = -1
                 emitUrlTestProgress(runId, id, -1)
@@ -618,26 +756,108 @@ class MainActivity : FlutterActivity() {
         }
         if (validItems.isEmpty()) return results
 
+        val physicalNet = findBestPhysicalNetwork()
+        val physicalDns = resolvePhysicalIpv4Dns(physicalNet)
+        val resolvedHosts = preResolveHosts(domainsToResolve, physicalNet)
+
+        runXrayUrlTestChunk(
+            xrayBin = xrayBin,
+            xrayDir = xrayDir,
+            chunk = validItems,
+            physicalDns = physicalDns,
+            resolvedHosts = resolvedHosts,
+            fragmentMode = fragmentMode,
+            timeoutMs = timeoutMs,
+            runId = runId,
+            trackActive = trackActive,
+            results = results,
+            depth = 0,
+        )
+        return results
+    }
+
+    private fun runXrayUrlTestChunk(
+        xrayBin: File,
+        xrayDir: File,
+        chunk: List<Triple<String, String, JSONObject>>,
+        physicalDns: String,
+        resolvedHosts: Map<String, String>,
+        fragmentMode: String,
+        timeoutMs: Int,
+        runId: Int,
+        trackActive: Boolean,
+        results: ConcurrentHashMap<String, Int>,
+        depth: Int,
+    ) {
+        if (chunk.isEmpty()) return
+        if (trackActive && activeUrlTestRunId.get() != runId) return
+
         val excludedTags = mutableSetOf<String>()
         var attempts = 0
         while (attempts < 4) {
-            if (trackActive && activeUrlTestRunId.get() != runId) return results
+            if (trackActive && activeUrlTestRunId.get() != runId) return
             attempts += 1
-            val active = validItems.filter { !excludedTags.contains(it.second) }
-            if (active.isEmpty()) break
+            val active = chunk.filter { !excludedTags.contains(it.second) }
+            if (active.isEmpty()) return
 
-            val proxyPort = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use {
+            val proxyPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use {
                 it.localPort
             }
 
+            val useFrag = fragmentMode == "soft" || fragmentMode == "strong"
+            val isStrongFrag = fragmentMode == "strong"
+            var needTlsFrag = false
+            var needRealityFrag = false
+
             val accounts = JSONArray()
-            val outbounds = JSONArray()
+            val nodeOutbounds = mutableListOf<JSONObject>()
             val rules = JSONArray()
+
+            // Explicit rule: Xray internal DNS queries ALWAYS go direct (never through a proxy node!)
+            rules.put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", JSONArray().put("dns_out"))
+                    .put("outboundTag", "direct"),
+            )
+
             for (entry in active) {
                 val tag = entry.second
                 val ob = JSONObject(entry.third.toString())
                 ob.put("tag", tag)
-                outbounds.put(ob)
+
+                val proto = ob.optString("protocol").lowercase()
+                val stream = ob.optJSONObject("streamSettings")
+                if (stream != null) {
+                    stream.optJSONObject("tlsSettings")?.remove("allowInsecure")
+                    val net = stream.optString("network", "tcp").lowercase()
+                    val sec = stream.optString("security", "none").lowercase()
+                    val sockopt = stream.optJSONObject("sockopt")
+                    if (sockopt != null) {
+                        val dp = sockopt.optString("dialerProxy").trim()
+                        if (dp.isNotEmpty() && dp != "fragment" && dp != "fragment-reality") {
+                            sockopt.remove("dialerProxy")
+                        }
+                    }
+                    val canFrag = useFrag &&
+                        proto != "hysteria" && proto != "hysteria2" && proto != "wireguard" &&
+                        net != "hysteria" && net != "quic" && net != "kcp" &&
+                        (sec == "tls" || sec == "reality")
+                    if (canFrag) {
+                        val targetSockopt = sockopt ?: JSONObject().also { stream.put("sockopt", it) }
+                        if (targetSockopt.optString("dialerProxy").isEmpty()) {
+                            if (sec == "reality") {
+                                targetSockopt.put("dialerProxy", "fragment-reality")
+                                needRealityFrag = true
+                            } else {
+                                targetSockopt.put("dialerProxy", "fragment")
+                                needTlsFrag = true
+                            }
+                        }
+                    }
+                }
+
+                nodeOutbounds.add(ob)
                 accounts.put(JSONObject().put("user", tag).put("pass", "p"))
                 rules.put(
                     JSONObject()
@@ -647,28 +867,130 @@ class MainActivity : FlutterActivity() {
                         .put("outboundTag", tag),
                 )
             }
-            outbounds.put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
+
+            // CRITICAL Xray-core rule: outbounds[0] is the default outbound.
+            // Place "direct" FIRST so unmatched traffic / internal DNS never loops into n_0!
+            val outbounds = JSONArray()
+            outbounds.put(
+                JSONObject()
+                    .put("tag", "direct")
+                    .put("protocol", "freedom")
+                    .put("settings", JSONObject().put("domainStrategy", "UseIPv4")),
+            )
+            if (needTlsFrag) {
+                outbounds.put(
+                    JSONObject()
+                        .put("tag", "fragment")
+                        .put("protocol", "freedom")
+                        .put(
+                            "settings",
+                            JSONObject()
+                                .put("domainStrategy", "UseIPv4")
+                                .put(
+                                    "fragment",
+                                    JSONObject()
+                                        .put("packets", "tlshello")
+                                        .put("length", if (isStrongFrag) "1-3" else "10-20")
+                                        .put("interval", if (isStrongFrag) "5-15" else "10-20"),
+                                ),
+                        )
+                        .put(
+                            "streamSettings",
+                            JSONObject().put(
+                                "sockopt",
+                                JSONObject()
+                                    .put("domainStrategy", "UseIPv4")
+                                    .put("tcpNoDelay", true),
+                            ),
+                        ),
+                )
+            }
+            if (needRealityFrag) {
+                outbounds.put(
+                    JSONObject()
+                        .put("tag", "fragment-reality")
+                        .put("protocol", "freedom")
+                        .put(
+                            "settings",
+                            JSONObject()
+                                .put("domainStrategy", "UseIPv4")
+                                .put(
+                                    "fragment",
+                                    JSONObject()
+                                        .put("packets", "1-3")
+                                        .put("length", if (isStrongFrag) "5-15" else "10-20")
+                                        .put("interval", if (isStrongFrag) "5-10" else "10-20"),
+                                ),
+                        )
+                        .put(
+                            "streamSettings",
+                            JSONObject().put(
+                                "sockopt",
+                                JSONObject()
+                                    .put("domainStrategy", "UseIPv4")
+                                    .put("tcpNoDelay", true),
+                            ),
+                        ),
+                )
+            }
+            for (ob in nodeOutbounds) {
+                outbounds.put(ob)
+            }
+
+            val dnsServers = JSONArray()
+            val seenDns = mutableSetOf<String>()
+            for (s in listOf(physicalDns, "77.88.8.8", "1.1.1.1", "8.8.8.8")) {
+                if (s.isNotBlank() && seenDns.add(s)) dnsServers.put(s)
+            }
+            val hostsJson = JSONObject()
+            for ((host, ip) in resolvedHosts) {
+                hostsJson.put(host, ip)
+            }
+            val dnsObj = JSONObject()
+                .put("tag", "dns_out")
+                .put("queryStrategy", "UseIPv4")
+                .put("disableCache", false)
+                .put("servers", dnsServers)
+            if (hostsJson.length() > 0) {
+                dnsObj.put("hosts", hostsJson)
+            }
 
             val inbound = JSONObject()
                 .put("tag", "probe_in")
                 .put("listen", "127.0.0.1")
                 .put("port", proxyPort)
-                .put("protocol", "http")
+                .put("protocol", "socks")
                 .put(
                     "settings",
                     JSONObject()
+                        .put("auth", "password")
                         .put("accounts", accounts)
-                        .put("allowTransparent", false),
+                        .put("udp", false)
+                        .put("userLevel", 0),
                 )
+
+            val policy = JSONObject().put(
+                "levels",
+                JSONObject().put(
+                    "0",
+                    JSONObject()
+                        .put("handshake", 4)
+                        .put("connIdle", 15)
+                        .put("uplinkOnly", 1)
+                        .put("downlinkOnly", 1)
+                        .put("bufferSize", 64),
+                ),
+            )
 
             val cfg = JSONObject()
                 .put("log", JSONObject().put("loglevel", "error"))
-                .put("dns", JSONObject().put("queryStrategy", "UseIPv4").put("servers", JSONArray().put("localhost")))
+                .put("policy", policy)
+                .put("dns", dnsObj)
                 .put("inbounds", JSONArray().put(inbound))
                 .put("outbounds", outbounds)
                 .put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
 
-            val tmpCfg = File(cacheDir, "urltest_${runId}_${System.nanoTime()}.json")
+            val tmpCfg = File(cacheDir, "urltest_${runId}_${depth}_${System.nanoTime()}.json")
             tmpCfg.writeText(cfg.toString(), Charsets.UTF_8)
             var proc: Process? = null
             val errBuf = StringBuilder()
@@ -677,12 +999,12 @@ class MainActivity : FlutterActivity() {
                     .directory(xrayDir)
                     .redirectErrorStream(true)
                 pb.environment()["XRAY_LOCATION_ASSET"] = xrayDir.absolutePath
-                pb.environment()["GOMEMLIMIT"] = "64MiB"
-                pb.environment()["GOGC"] = "50"
+                pb.environment()["GOMEMLIMIT"] = "96MiB"
+                pb.environment()["GOGC"] = "70"
                 proc = pb.start()
                 if (trackActive) {
                     activeUrlTestProcess.set(proc)
-                    if (activeUrlTestRunId.get() != runId) return results
+                    if (activeUrlTestRunId.get() != runId) return
                 }
                 val pRef = proc
                 Thread {
@@ -690,18 +1012,17 @@ class MainActivity : FlutterActivity() {
                         BufferedReader(InputStreamReader(pRef.inputStream)).use { br ->
                             var line: String?
                             while (br.readLine().also { line = it } != null) {
-                                if (errBuf.length < 2000) errBuf.append(line).append('\n')
+                                if (errBuf.length < 3000) errBuf.append(line).append('\n')
                             }
                         }
                     } catch (_: Throwable) {
                     }
                 }.start()
 
-                // Poll single local port every 15 ms (typical startup ~40–90 ms).
-                val deadline = System.currentTimeMillis() + 1800L
+                val deadline = System.currentTimeMillis() + 4500L
                 var ready = false
                 while (System.currentTimeMillis() < deadline) {
-                    if (trackActive && activeUrlTestRunId.get() != runId) return results
+                    if (trackActive && activeUrlTestRunId.get() != runId) return
                     try {
                         pRef.exitValue()
                         break
@@ -709,12 +1030,12 @@ class MainActivity : FlutterActivity() {
                     }
                     try {
                         Socket().use { s ->
-                            s.connect(InetSocketAddress("127.0.0.1", proxyPort), 60)
+                            s.connect(InetSocketAddress("127.0.0.1", proxyPort), 80)
                             ready = true
                         }
                         if (ready) break
                     } catch (_: Throwable) {
-                        Thread.sleep(15)
+                        Thread.sleep(20)
                     }
                 }
                 if (!ready) {
@@ -728,17 +1049,41 @@ class MainActivity : FlutterActivity() {
                         }
                         continue
                     }
-                    return null
+                    // Isolate malformed node via binary bisection instead of failing the entire batch.
+                    if (active.size > 1 && depth < 6) {
+                        destroyProcessSafely(pRef)
+                        if (trackActive) activeUrlTestProcess.compareAndSet(pRef, null)
+                        proc = null
+                        val mid = active.size / 2
+                        runXrayUrlTestChunk(
+                            xrayBin, xrayDir, active.subList(0, mid), physicalDns, resolvedHosts,
+                            fragmentMode, timeoutMs, runId, trackActive, results, depth + 1,
+                        )
+                        runXrayUrlTestChunk(
+                            xrayBin, xrayDir, active.subList(mid, active.size), physicalDns, resolvedHosts,
+                            fragmentMode, timeoutMs, runId, trackActive, results, depth + 1,
+                        )
+                        return
+                    }
+                    for (entry in active) {
+                        results[entry.first] = -1
+                        emitUrlTestProgress(runId, entry.first, -1)
+                    }
+                    return
                 }
 
-                val concurrency = minOf(active.size, 16)
+                // 6 concurrent workers + subtle organic stagger prevents LTE radio choking
+                // and avoids firing a synchronized 50-connection burst signature on DPI/TSPU.
+                val concurrency = minOf(active.size, 6)
                 val pool = Executors.newFixedThreadPool(concurrency)
                 val latch = CountDownLatch(active.size)
-                for (entry in active) {
+                for ((idx, entry) in active.withIndex()) {
                     val id = entry.first
                     val tag = entry.second
+                    val staggerMs = if (idx in 1..5) (idx * 25L) else 0L
                     pool.submit {
                         try {
+                            if (staggerMs > 0L) Thread.sleep(staggerMs)
                             if (trackActive && activeUrlTestRunId.get() != runId) return@submit
                             val ms = probeUnifiedDelay(proxyPort, tag, timeoutMs) {
                                 trackActive && activeUrlTestRunId.get() != runId
@@ -753,14 +1098,14 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 val batches = (active.size + concurrency - 1) / concurrency
-                val totalWaitMs = minOf(30_000L, batches.toLong() * (timeoutMs.toLong() + 400L) + 2000L)
+                val totalWaitMs = minOf(45_000L, batches.toLong() * (timeoutMs.toLong() + 500L) + 3000L)
                 val waitEnd = System.currentTimeMillis() + totalWaitMs
                 while (latch.count > 0 && System.currentTimeMillis() < waitEnd) {
                     if (trackActive && activeUrlTestRunId.get() != runId) break
                     latch.await(120L, TimeUnit.MILLISECONDS)
                 }
                 pool.shutdownNow()
-                break
+                return
             } finally {
                 if (proc != null) {
                     if (trackActive) activeUrlTestProcess.compareAndSet(proc, null)
@@ -769,15 +1114,15 @@ class MainActivity : FlutterActivity() {
                 try { tmpCfg.delete() } catch (_: Throwable) {}
             }
         }
-        return results
     }
 
     /**
-     * Measures true Mihomo/FlClashX-style unified delay through the Xray HTTP inbound:
-     * 1) Fast HTTP CONNECT tunnel to port 80 (`www.gstatic.com`, fallback `cp.cloudflare.com`).
-     * 2) Request #1 warms up the outbound proxy & verifies HTTP 204/200.
-     * 3) Request #2 on the exact same open socket measures pure steady-state RTT.
-     * 4) If port 80 is blocked quickly on the exit node, falls back to HTTPS (`www.gstatic.com:443`).
+     * Measures true unified delay through Xray's SOCKS5 inbound:
+     * 1) Primary: `cp.cloudflare.com:80/generate_204` (Cloudflare Anycast is <2 ms from every
+     *    major VPN datacenter, guarantees HTTP 204 + keep-alive, and never rate-limits exits).
+     * 2) Fallback 1: `www.gstatic.com:80/generate_204`.
+     * 3) Fallback 2 (if port 80 is blocked on exit): `cp.cloudflare.com:443/generate_204` (TLS;
+     *    Step 1 completes TLS + validates 204, Step 2 measures pure 1-RTT over the open TLS socket).
      */
     private fun probeUnifiedDelay(
         proxyPort: Int,
@@ -785,95 +1130,139 @@ class MainActivity : FlutterActivity() {
         timeoutMs: Int,
         isCancelled: () -> Boolean,
     ): Int {
-        val startedAt = System.currentTimeMillis()
-        val auth = Base64.encodeToString("$userTag:p".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val deadlineMs = System.currentTimeMillis() + timeoutMs.toLong()
 
-        // Primary: gstatic HTTP/1.1 over persistent CONNECT tunnel (zero TLS-in-TLS penalty)
-        val primary = probeConnectTarget(
+        val cf80 = probeSocksTarget(
             proxyPort = proxyPort,
-            authHeader = auth,
-            targetHost = "www.gstatic.com",
-            targetPort = 80,
-            path = "/generate_204",
-            useTls = false,
-            timeoutMs = timeoutMs,
-            isCancelled = isCancelled,
-        )
-        if (primary > 0) return primary
-        if (isCancelled()) return -1
-
-        // Only try fallbacks if the first probe failed quickly (e.g. exit blocks gstatic or port 80),
-        // never double-timeout a dead server.
-        val remaining1 = timeoutMs - (System.currentTimeMillis() - startedAt).toInt()
-        if (remaining1 < 850) return -1
-
-        val cf = probeConnectTarget(
-            proxyPort = proxyPort,
-            authHeader = auth,
+            userTag = userTag,
             targetHost = "cp.cloudflare.com",
             targetPort = 80,
             path = "/generate_204",
             useTls = false,
-            timeoutMs = remaining1,
+            deadlineMs = deadlineMs,
             isCancelled = isCancelled,
         )
-        if (cf > 0) return cf
+        if (cf80 > 0) return cf80
         if (isCancelled()) return -1
 
-        val remaining2 = timeoutMs - (System.currentTimeMillis() - startedAt).toInt()
-        if (remaining2 < 900) return -1
+        // Only try fallbacks if primary failed fast (e.g. exit blocks Cloudflare or port 80).
+        if (deadlineMs - System.currentTimeMillis() < 1100L) return -1
 
-        return probeConnectTarget(
+        val gstatic80 = probeSocksTarget(
             proxyPort = proxyPort,
-            authHeader = auth,
+            userTag = userTag,
             targetHost = "www.gstatic.com",
+            targetPort = 80,
+            path = "/generate_204",
+            useTls = false,
+            deadlineMs = deadlineMs,
+            isCancelled = isCancelled,
+        )
+        if (gstatic80 > 0) return gstatic80
+        if (isCancelled()) return -1
+
+        if (deadlineMs - System.currentTimeMillis() < 1200L) return -1
+
+        return probeSocksTarget(
+            proxyPort = proxyPort,
+            userTag = userTag,
+            targetHost = "cp.cloudflare.com",
             targetPort = 443,
             path = "/generate_204",
             useTls = true,
-            timeoutMs = remaining2,
+            deadlineMs = deadlineMs,
             isCancelled = isCancelled,
         )
     }
 
-    private fun probeConnectTarget(
+    private fun probeSocksTarget(
         proxyPort: Int,
-        authHeader: String,
+        userTag: String,
         targetHost: String,
         targetPort: Int,
         path: String,
         useTls: Boolean,
-        timeoutMs: Int,
+        deadlineMs: Long,
         isCancelled: () -> Boolean,
     ): Int {
         var rawSock: Socket? = null
         var activeSock: Socket? = null
         try {
             if (isCancelled()) return -1
+            fun remainingMs(): Int = (deadlineMs - System.currentTimeMillis()).toInt()
+            val initRem = remainingMs()
+            if (initRem < 300) return -1
+
             rawSock = Socket().apply {
                 tcpNoDelay = true
-                connect(InetSocketAddress("127.0.0.1", proxyPort), minOf(timeoutMs, 1000))
-                soTimeout = timeoutMs
+                connect(InetSocketAddress("127.0.0.1", proxyPort), minOf(initRem, 800))
+                soTimeout = initRem
             }
 
-            val connectReq = "CONNECT $targetHost:$targetPort HTTP/1.1\r\n" +
-                "Host: $targetHost:$targetPort\r\n" +
-                "Proxy-Authorization: Basic $authHeader\r\n" +
-                "Proxy-Connection: Keep-Alive\r\n\r\n"
             val rawOut = rawSock.getOutputStream()
             val rawIn = BufferedInputStream(rawSock.getInputStream(), 2048)
+            val dataIn = DataInputStream(rawIn)
+
+            // RFC 1928: greeting (VER=5, NMETHODS=1, METHOD=0x02 username/password)
+            rawOut.write(byteArrayOf(0x05, 0x01, 0x02))
+            rawOut.flush()
+            val greetReply = ByteArray(2)
+            dataIn.readFully(greetReply)
+            if (greetReply[0] != 0x05.toByte() || greetReply[1] != 0x02.toByte()) return -1
+
+            // RFC 1929: username/password auth (routes to outbound matching userTag)
+            val uBytes = userTag.toByteArray(Charsets.US_ASCII)
+            val pBytes = byteArrayOf('p'.code.toByte())
+            val authReq = ByteArray(3 + uBytes.size + pBytes.size)
+            authReq[0] = 0x01
+            authReq[1] = uBytes.size.toByte()
+            System.arraycopy(uBytes, 0, authReq, 2, uBytes.size)
+            authReq[2 + uBytes.size] = pBytes.size.toByte()
+            System.arraycopy(pBytes, 0, authReq, 3 + uBytes.size, pBytes.size)
+            rawOut.write(authReq)
+            rawOut.flush()
+            val authReply = ByteArray(2)
+            dataIn.readFully(authReply)
+            if (authReply[1] != 0x00.toByte()) return -1
+
+            // RFC 1928: CONNECT domain targetHost:targetPort
+            val hBytes = targetHost.toByteArray(Charsets.US_ASCII)
+            val connReq = ByteArray(7 + hBytes.size)
+            connReq[0] = 0x05
+            connReq[1] = 0x01 // CONNECT
+            connReq[2] = 0x00
+            connReq[3] = 0x03 // ATYP = DOMAINNAME
+            connReq[4] = hBytes.size.toByte()
+            System.arraycopy(hBytes, 0, connReq, 5, hBytes.size)
+            connReq[5 + hBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+            connReq[6 + hBytes.size] = (targetPort and 0xFF).toByte()
 
             val tWarmStart = System.nanoTime()
-            rawOut.write(connectReq.toByteArray(Charsets.US_ASCII))
+            rawOut.write(connReq)
             rawOut.flush()
 
-            val connectCode = readHttpResponseStatusAndDrain(rawIn)
-            if (connectCode != 200) return -1
+            val connHead = ByteArray(4)
+            dataIn.readFully(connHead)
+            if (connHead[0] != 0x05.toByte() || connHead[1] != 0x00.toByte()) return -1
+            val skipLen = when (connHead[3].toInt() and 0xFF) {
+                0x01 -> 6
+                0x03 -> (dataIn.readUnsignedByte()) + 2
+                0x04 -> 18
+                else -> return -1
+            }
+            if (skipLen > 0) {
+                dataIn.readFully(ByteArray(skipLen))
+            }
+
+            val remAfterSocks = remainingMs()
+            if (remAfterSocks < 250 || isCancelled()) return -1
+            rawSock.soTimeout = remAfterSocks
 
             val ioIn: InputStream
             val ioOut = if (useTls) {
                 val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
                 val ssl = sslFactory.createSocket(rawSock, targetHost, targetPort, true) as SSLSocket
-                ssl.soTimeout = timeoutMs
+                ssl.soTimeout = remAfterSocks
                 ssl.tcpNoDelay = true
                 ssl.startHandshake()
                 activeSock = ssl
@@ -885,32 +1274,36 @@ class MainActivity : FlutterActivity() {
                 rawOut
             }
 
-            // Step 1: Warm-up request validates full proxy tunnel + real internet HTTP 204/200.
+            // Step 1: Warm-up validates full proxy tunnel + strict HTTP 204 (rejects captive portals/blocks).
             val req1 = "GET $path HTTP/1.1\r\n" +
                 "Host: $targetHost\r\n" +
-                "User-Agent: Nori-Probe/1.0\r\n" +
+                "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\r\n" +
                 "Connection: keep-alive\r\n\r\n"
             ioOut.write(req1.toByteArray(Charsets.US_ASCII))
             ioOut.flush()
 
-            val code1 = readHttpResponseStatusAndDrain(ioIn)
-            if (code1 != 204 && code1 != 200) return -1
+            val resp1 = readHttpResponseMeta(ioIn)
+            if (resp1.code != 204) return -1
             val warmMs = ((System.nanoTime() - tWarmStart) / 1_000_000L).toInt().coerceIn(1, 9999)
-            if (isCancelled()) return warmMs
 
-            // Step 2: Unified delay — pure steady-state RTT over the exact same open socket!
+            val remStep2 = remainingMs()
+            if (!resp1.canKeepAlive || isCancelled() || remStep2 < 300) {
+                return warmMs
+            }
+
+            // Step 2: True unified delay — pure 1-RTT round-trip over the already-open tunnel!
             val req2 = "GET $path HTTP/1.1\r\n" +
                 "Host: $targetHost\r\n" +
-                "User-Agent: Nori-Probe/1.0\r\n" +
+                "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\r\n" +
                 "Connection: close\r\n\r\n"
-            activeSock.soTimeout = minOf(timeoutMs, 2400)
+            activeSock.soTimeout = minOf(remStep2, 2500).coerceAtLeast(350)
             val tRtt = System.nanoTime()
             ioOut.write(req2.toByteArray(Charsets.US_ASCII))
             ioOut.flush()
 
             val code2 = readHttpStatusOnly(ioIn)
             val rttMs = ((System.nanoTime() - tRtt) / 1_000_000L).toInt().coerceIn(1, 9999)
-            return if (code2 == 204 || code2 == 200) minOf(rttMs, warmMs) else warmMs
+            return if (code2 == 204) rttMs else warmMs
         } catch (_: Throwable) {
             return -1
         } finally {
@@ -920,6 +1313,8 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+
+    private data class HttpProbeMeta(val code: Int, val canKeepAlive: Boolean)
 
     private fun readAsciiLine(input: InputStream): String? {
         val sb = StringBuilder(64)
@@ -947,17 +1342,28 @@ class MainActivity : FlutterActivity() {
         return parseHttpStatusCode(readAsciiLine(input))
     }
 
-    private fun readHttpResponseStatusAndDrain(input: InputStream): Int {
+    private fun readHttpResponseMeta(input: InputStream): HttpProbeMeta {
         val code = parseHttpStatusCode(readAsciiLine(input))
-        if (code < 0) return -1
+        if (code < 0) return HttpProbeMeta(-1, false)
         var contentLength = 0
+        var connectionClose = false
+        var chunked = false
         while (true) {
             val line = readAsciiLine(input) ?: break
             if (line.isEmpty()) break
             if (line.startsWith("Content-Length:", ignoreCase = true)) {
                 contentLength = line.substring(15).trim().toIntOrNull() ?: 0
+            } else if (line.startsWith("Connection:", ignoreCase = true) &&
+                line.contains("close", ignoreCase = true)
+            ) {
+                connectionClose = true
+            } else if (line.startsWith("Transfer-Encoding:", ignoreCase = true) &&
+                line.contains("chunked", ignoreCase = true)
+            ) {
+                chunked = true
             }
         }
+        // RFC 9110: 204/304 responses MUST NOT include a message body.
         if (contentLength > 0 && code != 204 && code != 304) {
             var rem = minOf(contentLength, 8192)
             val buf = ByteArray(256)
@@ -967,7 +1373,7 @@ class MainActivity : FlutterActivity() {
                 rem -= n
             }
         }
-        return code
+        return HttpProbeMeta(code, !connectionClose && !chunked)
     }
 
     private fun computeSha256(file: File): String {

@@ -36,6 +36,15 @@ class XrayConfigBuilder {
       !RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host) &&
       !host.contains(':');
 
+  /// Replaces uTLS fingerprints actively flagged/throttled by TSPU/DPI (e.g. `qq`, `360`)
+  /// with Xray-core's `randomized` modern browser profile rotation.
+  static String _safeFingerprint(String raw, {String fallback = 'chrome'}) {
+    final fp = raw.trim().toLowerCase();
+    if (fp.isEmpty) return fallback;
+    if (fp == 'qq' || fp == '360') return 'randomized';
+    return raw.trim();
+  }
+
   static String buildJson({
     required ServerNode? active,
     required List<ServerNode> servers,
@@ -480,6 +489,13 @@ class XrayConfigBuilder {
         final tls = stream['tlsSettings'];
         if (tls is Map<String, dynamic>) {
           tls.remove('allowInsecure');
+          final rawFp = tls['fingerprint']?.toString() ?? '';
+          if (rawFp.isNotEmpty) tls['fingerprint'] = _safeFingerprint(rawFp);
+        }
+        final reality = stream['realitySettings'];
+        if (reality is Map<String, dynamic>) {
+          final rawFp = reality['fingerprint']?.toString() ?? '';
+          if (rawFp.isNotEmpty) reality['fingerprint'] = _safeFingerprint(rawFp);
         }
         // Mobile LTE/5G keep-alive & low-latency tuning (prevents silent carrier NAT drops).
         final net = (stream['network'] ?? 'tcp').toString().toLowerCase();
@@ -561,7 +577,7 @@ class XrayConfigBuilder {
 
     if (sec == 'reality') {
       streamSettings['realitySettings'] = {
-        'fingerprint': node.fingerprint.isEmpty ? 'chrome' : node.fingerprint,
+        'fingerprint': _safeFingerprint(node.fingerprint),
         'serverName': node.sni.isEmpty ? node.host : node.sni,
         'publicKey': node.publicKey,
         'shortId': node.shortId,
@@ -571,7 +587,7 @@ class XrayConfigBuilder {
     } else if (sec == 'tls') {
       streamSettings['tlsSettings'] = {
         'serverName': node.sni.isEmpty ? node.host : node.sni,
-        'fingerprint': node.fingerprint.isEmpty ? 'chrome' : node.fingerprint,
+        'fingerprint': _safeFingerprint(node.fingerprint),
         if (node.alpn.isNotEmpty)
           'alpn': node.alpn.split(',').map((e) => e.trim()).toList(),
         if (tlsPins.containsKey('pcs'))
