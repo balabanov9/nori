@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../models/floz_models.dart';
 import '../../state/floz_controller.dart';
+import '../../theme/festive_season.dart';
 import '../../theme/floz_theme.dart';
 import '../widgets/connect_orb.dart';
 import '../widgets/empty_home_view.dart';
@@ -86,6 +87,35 @@ class HomeScreen extends StatelessWidget {
             Row(
               children: [
                 const FlozWordmark(fontSize: 21),
+                if (FestiveSeason.isDecember()) ...[
+                  const SizedBox(width: 8),
+                  LiquidGlass(
+                    borderRadius: 999,
+                    blur: 16,
+                    tint: const Color(0x2838BDF8),
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.ac_unit_rounded,
+                          size: 13,
+                          color: Color(0xFF7DD3FC),
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'С Новым годом',
+                          style: TextStyle(
+                            color: Color(0xFFDCF2FF),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.1,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 PressScale(
                   scale: 0.90,

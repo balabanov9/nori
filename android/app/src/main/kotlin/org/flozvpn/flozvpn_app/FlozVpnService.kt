@@ -41,7 +41,10 @@ import android.widget.TextView
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -295,8 +298,12 @@ class FlozVpnService : VpnService() {
     private var networkSwitchReboot: Runnable? = null
     @Volatile
     private var lastXrayLog: String = ""
-    @Volatile
+        @Volatile
     private var lastXrayError: String = ""
+    @Volatile
+    private var xrayCrashStreak: Int = 0
+    @Volatile
+    private var lastXrayBootAtMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -330,6 +337,7 @@ class FlozVpnService : VpnService() {
 
             ACTION_START -> {
                 stopping.set(false)
+                xrayCrashStreak = 0
                 currentCountry = intent.getStringExtra("country")?.takeIf { it.isNotBlank() } ?: "ON"
                 currentNode = intent.getStringExtra("nodeName")?.takeIf { it.isNotBlank() } ?: "Nori"
                 currentNodeId = intent.getStringExtra("nodeId").orEmpty()
@@ -372,6 +380,92 @@ class FlozVpnService : VpnService() {
             }
         }
         return START_STICKY
+    }
+
+    /**
+     * Go binaries on Android (libxray.so without cgo) have no /etc/resolv.conf, so Xray's
+     * "localhost" DNS tries 127.0.0.1:53 and fails with ECONNREFUSED.
+     * Replace "localhost" with the active physical network's real IPv4 DNS server (fallback 77.88.8.8)
+     * and ensure that bootstrap DNS IP is routed via "direct" to prevent startup/handoff deadlocks.
+     */
+    private fun resolvePhysicalIpv4Dns(network: Network?): String {
+        val fallback = "77.88.8.8"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return fallback
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val targetNet = network ?: findBestPhysicalNetwork() ?: return fallback
+            val lp = cm.getLinkProperties(targetNet) ?: return fallback
+            val ipv4 = lp.dnsServers
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .firstOrNull { ip ->
+                    ip.isNotBlank() &&
+                        !ip.startsWith("127.") &&
+                        !ip.startsWith("198.18.") &&
+                        !ip.startsWith("0.")
+                }
+            ipv4 ?: fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    private fun prepareAndroidXrayConfig(rawJson: String, physicalNet: Network?): String {
+        return try {
+            val bootstrapDns = resolvePhysicalIpv4Dns(physicalNet)
+            val root = JSONObject(rawJson)
+            var replacedAny = false
+            val dns = root.optJSONObject("dns")
+            val servers = dns?.optJSONArray("servers")
+            if (servers != null) {
+                for (i in 0 until servers.length()) {
+                    val item = servers.opt(i)
+                    if (item is String && item == "localhost") {
+                        servers.put(i, bootstrapDns)
+                        replacedAny = true
+                    } else if (item is JSONObject && item.optString("address") == "localhost") {
+                        item.put("address", bootstrapDns)
+                        replacedAny = true
+                    }
+                }
+            }
+            if (replacedAny) {
+                val routing = root.optJSONObject("routing")
+                val rules = routing?.optJSONArray("rules")
+                if (rules != null) {
+                    val hasDirectRule = (0 until rules.length()).any { idx ->
+                        val r = rules.optJSONObject(idx) ?: return@any false
+                        if (r.optString("outboundTag") != "direct") return@any false
+                        val ips = r.optJSONArray("ip") ?: return@any false
+                        (0 until ips.length()).any { j -> ips.optString(j) == bootstrapDns }
+                    }
+                    if (!hasDirectRule) {
+                        val updatedRules = JSONArray()
+                        // Keep api-in rule first if present, insert bootstrap DNS direct right after
+                        val dnsRule = JSONObject().apply {
+                            put("type", "field")
+                            put("ip", JSONArray().put(bootstrapDns))
+                            put("port", "53")
+                            put("outboundTag", "direct")
+                        }
+                        var inserted = false
+                        for (i in 0 until rules.length()) {
+                            val r = rules.opt(i)
+                            updatedRules.put(r)
+                            if (!inserted && i == 0) {
+                                updatedRules.put(dnsRule)
+                                inserted = true
+                            }
+                        }
+                        if (!inserted) updatedRules.put(dnsRule)
+                        routing.put("rules", updatedRules)
+                    }
+                }
+            }
+            root.toString()
+        } catch (_: Throwable) {
+            rawJson
+        }
     }
 
     private fun applyUnderlyingNetwork(network: Network?) {
@@ -455,7 +549,7 @@ class FlozVpnService : VpnService() {
                             }
                         }
                         networkSwitchReboot = task
-                        mainHandler.postDelayed(task, 450L)
+                        mainHandler.postDelayed(task, 650L)
                     }
                 }
 
@@ -519,7 +613,9 @@ class FlozVpnService : VpnService() {
             File(xrayDir, "config.json").delete()
             val configFile = File.createTempFile("nori-start-", ".json", noBackupFilesDir)
             startupConfig = configFile
-            configFile.writeText(configJson, Charsets.UTF_8)
+            val resolvedPhysicalNet = lastUnderlyingNet ?: findBestPhysicalNetwork()
+            val runtimeConfigJson = prepareAndroidXrayConfig(configJson, resolvedPhysicalNet)
+            configFile.writeText(runtimeConfigJson, Charsets.UTF_8)
 
             val xrayBin = File(applicationInfo.nativeLibraryDir, "libxray.so")
             if (!xrayBin.exists()) {
@@ -537,8 +633,8 @@ class FlozVpnService : VpnService() {
                 .redirectErrorStream(true)
             pb.environment()["XRAY_LOCATION_ASSET"] = xrayDir.absolutePath
             // Go runtime mobile tuning: prevents burst RAM spikes & GC pauses on 4K/Speedtest
-            pb.environment()["GOMEMLIMIT"] = "96MiB"
-            pb.environment()["GOGC"] = "100"
+            pb.environment()["GOMEMLIMIT"] = "128MiB"
+            pb.environment()["GOGC"] = "80"
             val proc = pb.start()
             xrayProcess = proc
 
@@ -561,9 +657,48 @@ class FlozVpnService : VpnService() {
                     }
                 } catch (_: Exception) {
                 }
+                // Watchdog: if Xray crashes unexpectedly (OOM/panic) during an active session,
+                // auto-recover instead of leaving a dead "zombie" TUN blackholing all traffic.
+                val exitCode = try {
+                    proc.waitFor()
+                } catch (_: Throwable) {
+                    -1
+                }
+                if (running && !stopping.get() && gen == bootGeneration.get() && xrayProcess === proc) {
+                    val aliveMs = SystemClock.elapsedRealtime() - lastXrayBootAtMs
+                    if (aliveMs > 60_000L) {
+                        xrayCrashStreak = 0
+                    }
+                    val attempt = ++xrayCrashStreak
+                    if (attempt <= 3 && lastConfigJson.isNotBlank()) {
+                        val backoffMs = when (attempt) {
+                            1 -> 600L
+                            2 -> 1500L
+                            else -> 3000L
+                        }
+                        mainHandler.postDelayed({
+                            if (running && !stopping.get() && gen == bootGeneration.get()) {
+                                val nextGen = bootGeneration.incrementAndGet()
+                                Thread {
+                                    bootTunnel(
+                                        lastConfigJson,
+                                        lastSocksPort,
+                                        lastMtu,
+                                        lastTunMode,
+                                        lastDisallowedApps,
+                                        nextGen,
+                                    )
+                                }.start()
+                            }
+                        }, backoffMs)
+                    } else {
+                        val reason = lastXrayError.ifEmpty { lastXrayLog }.ifEmpty { "Ядро Xray остановилось (код $exitCode)" }
+                        shutdownTunnel("error", reason.take(400))
+                    }
+                }
             }.start()
 
-            val ready = waitForPort(socksPort, 3000)
+            val ready = waitForPort(socksPort, 5000)
             configFile.delete()
             if (!ready) {
                 if (stopping.get() || gen != bootGeneration.get()) return
@@ -584,7 +719,7 @@ class FlozVpnService : VpnService() {
                 //   are segmented cleanly by the kernel TCP stack per active Wi-Fi/LTE interface).
                 // - mapdns (198.18.0.2:53 -> 240.0.0.0/4) passes real domain names to Xray SOCKS5
                 //   so DNS works reliably even when mobile carriers hijack UDP/53!
-                val tunMtu = if (mtu < 8500) 8500 else mtu
+                val tunMtu = mtu.coerceIn(1280, 1500)
                 val builder = Builder()
                     .setSession("Nori")
                     .setMtu(tunMtu)
@@ -637,13 +772,13 @@ class FlozVpnService : VpnService() {
                       cache-size: 10000
                     misc:
                       task-stack-size: 86016
-                      tcp-buffer-size: 262144
-                      udp-recv-buffer-size: 1048576
-                      udp-copy-buffer-nums: 20
-                      max-session-count: 2048
+                      tcp-buffer-size: 131072
+                      udp-recv-buffer-size: 524288
+                      udp-copy-buffer-nums: 16
+                      max-session-count: 1024
                       connect-timeout: 5000
-                      tcp-read-write-timeout: 300000
-                      udp-read-write-timeout: 60000
+                      tcp-read-write-timeout: 180000
+                      udp-read-write-timeout: 45000
                       log-level: error
                     """.trimIndent(),
                     Charsets.UTF_8,
@@ -661,6 +796,7 @@ class FlozVpnService : VpnService() {
                 }
             }
 
+            lastXrayBootAtMs = SystemClock.elapsedRealtime()
             running = true
             currentState = "connected"
             activeStartedAtMs = currentStartedAt

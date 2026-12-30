@@ -103,7 +103,7 @@ void main() {
       final sock = ob['streamSettings']['sockopt'] as Map<String, dynamic>;
       expect(sock['tcpKeepAliveIdle'], 30);
       expect(sock['tcpKeepAliveInterval'], 15);
-      expect(sock['dialerProxy'], 'fragment');
+      expect(sock['dialerProxy'], 'fragment-reality');
     }
 
     // All 3 failover domain hosts are pinned to localhost DNS (no DNS deadlock)

@@ -235,20 +235,19 @@ class XrayConfigBuilder {
           'subjectSelector': ['proxy_'],
           'pingConfig': {
             'destination': 'http://www.gstatic.com/generate_204',
-            'connectivity': 'http://www.gstatic.com/generate_204',
             'interval': '45s',
-            'timeout': '4s',
-            'sampling': 2,
+            'timeout': '5s',
+            'sampling': 3,
           },
         },
       'policy': {
         'levels': {
           '0': {
-            'handshake': 4,
-            'connIdle': 300,
-            'uplinkOnly': 1,
-            'downlinkOnly': 1,
-            'bufferSize': 256,
+            'handshake': 5,
+            'connIdle': 180,
+            'uplinkOnly': 2,
+            'downlinkOnly': 2,
+            'bufferSize': 128,
           },
         },
         'system': {
@@ -258,6 +257,7 @@ class XrayConfigBuilder {
       },
       'dns': {
         'queryStrategy': 'UseIPv4',
+        'disableCache': false,
         'servers': dnsServers,
       },
       'inbounds': [
@@ -342,7 +342,8 @@ class XrayConfigBuilder {
   ) {
     final mode = settings.fragmentMode.trim().toLowerCase();
     if (mode != 'soft' && mode != 'strong') return const [];
-    var attachedAny = false;
+    var needTlsFrag = false;
+    var needRealityFrag = false;
     for (final proxyOutbound in proxyOutbounds) {
       final proto = (proxyOutbound['protocol'] ?? '').toString().toLowerCase();
       if (proto == 'hysteria' || proto == 'hysteria2' || proto == 'wireguard') {
@@ -359,19 +360,26 @@ class XrayConfigBuilder {
           ? (stream['sockopt'] as Map<String, dynamic>)
           : <String, dynamic>{};
       if ((sockopt['dialerProxy'] ?? '').toString().isNotEmpty) continue;
-      sockopt['dialerProxy'] = 'fragment';
+      if (sec == 'reality') {
+        // Xray-core v26 + REALITY stalls when packets='tlshello'; use '1-3' slice (v2rayNG fix).
+        sockopt['dialerProxy'] = 'fragment-reality';
+        needRealityFrag = true;
+      } else {
+        sockopt['dialerProxy'] = 'fragment';
+        needTlsFrag = true;
+      }
       stream['sockopt'] = sockopt;
-      attachedAny = true;
     }
-    if (!attachedAny) return const [];
+    if (!needTlsFrag && !needRealityFrag) return const [];
 
     final isStrong = mode == 'strong';
-    return [
-      {
+    final out = <Map<String, dynamic>>[];
+    if (needTlsFrag) {
+      out.add({
         'tag': 'fragment',
         'protocol': 'freedom',
         'settings': {
-          'domainStrategy': 'AsIs',
+          'domainStrategy': 'UseIPv4',
           'fragment': {
             'packets': 'tlshello',
             'length': isStrong ? '1-3' : '10-20',
@@ -380,13 +388,37 @@ class XrayConfigBuilder {
         },
         'streamSettings': {
           'sockopt': {
+            'domainStrategy': 'UseIPv4',
             'tcpNoDelay': true,
             'tcpKeepAliveIdle': 30,
             'tcpKeepAliveInterval': 15,
           },
         },
-      },
-    ];
+      });
+    }
+    if (needRealityFrag) {
+      out.add({
+        'tag': 'fragment-reality',
+        'protocol': 'freedom',
+        'settings': {
+          'domainStrategy': 'UseIPv4',
+          'fragment': {
+            'packets': '1-3',
+            'length': isStrong ? '5-15' : '10-20',
+            'interval': isStrong ? '5-10' : '10-20',
+          },
+        },
+        'streamSettings': {
+          'sockopt': {
+            'domainStrategy': 'UseIPv4',
+            'tcpNoDelay': true,
+            'tcpKeepAliveIdle': 30,
+            'tcpKeepAliveInterval': 15,
+          },
+        },
+      });
+    }
+    return out;
   }
 
   static String _extractQueryParam(ServerNode node, String key) {
@@ -455,6 +487,7 @@ class XrayConfigBuilder {
           final sockopt = (stream['sockopt'] is Map<String, dynamic>)
               ? (stream['sockopt'] as Map<String, dynamic>)
               : <String, dynamic>{};
+          sockopt.putIfAbsent('domainStrategy', () => 'UseIPv4');
           sockopt.putIfAbsent('tcpNoDelay', () => true);
           sockopt.putIfAbsent('tcpKeepAliveIdle', () => 30);
           sockopt.putIfAbsent('tcpKeepAliveInterval', () => 15);
@@ -519,6 +552,7 @@ class XrayConfigBuilder {
       'network': net == 'quic' ? 'tcp' : net,
       'security': sec == 'aead' ? 'none' : sec,
       'sockopt': {
+        'domainStrategy': 'UseIPv4',
         'tcpNoDelay': true,
         'tcpKeepAliveIdle': 30,
         'tcpKeepAliveInterval': 15,

@@ -1,3 +1,4 @@
+import 'package:flozvpn_app/theme/festive_season.dart';
 import 'package:flozvpn_app/ui/widgets/nori_crypto_sheet.dart';
 import 'package:flozvpn_app/ui/widgets/apple_glass_dialog.dart';
 import 'package:flozvpn_app/ui/floz_shell.dart';
@@ -688,8 +689,8 @@ void main() {
       pretty: false,
     )) as Map<String, dynamic>;
     expect(vJson['log']['loglevel'], 'error');
-    expect(vJson['policy']['levels']['0']['bufferSize'], 256);
-    expect(vJson['policy']['levels']['0']['handshake'], 4);
+    expect(vJson['policy']['levels']['0']['bufferSize'], 128);
+    expect(vJson['policy']['levels']['0']['handshake'], 5);
     expect(vJson['policy']['levels']['0'].containsKey('statsUserUplink'), isFalse);
     final vRules = (vJson['routing']['rules'] as List).cast<Map<String, dynamic>>();
     expect(
@@ -752,8 +753,8 @@ void main() {
       active: vless, servers: [vless], mode: RoutingMode.rule, settings: sStrong,
     )) as Map<String, dynamic>;
     final outs = onCfg['outbounds'] as List;
-    expect(outs.any((o) => o['tag'] == 'fragment'), isTrue);
-    expect(outs.first['streamSettings']['sockopt']['dialerProxy'], 'fragment');
+    expect(outs.any((o) => o['tag'] == 'fragment-reality'), isTrue);
+    expect(outs.first['streamSettings']['sockopt']['dialerProxy'], 'fragment-reality');
 
     final hy2 = ServerNode(
       id: 'h1',
@@ -775,5 +776,76 @@ void main() {
 
     final sub = SubscriptionInfo.fromJson({'id': 's', 'name': 'N', 'url': 'https://x', 'updateIntervalHours': 999});
     expect(sub.updateIntervalHours, 168);
+  });
+
+  test('v21_xray_stability_test: REALITY fragment 1-3, TLS fragment tlshello, UseIPv4 & observatory', () {
+    final realityNode = ServerNode(
+      id: 'r1',
+      name: 'DE Reality',
+      protocol: ProxyProtocol.vless,
+      host: 'de.example.com',
+      port: 443,
+      rawUri: 'vless://11111111-1111-1111-1111-111111111111@de.example.com:443?security=reality&pbk=pub&sid=ab&sni=example.com&flow=xtls-rprx-vision#DE',
+      group: 'sub',
+      country: 'DE',
+      network: 'tcp',
+      security: 'reality',
+      sni: 'example.com',
+      uuidOrPass: '11111111-1111-1111-1111-111111111111',
+      flow: 'xtls-rprx-vision',
+      publicKey: 'pub',
+      shortId: 'ab',
+      fingerprint: 'chrome',
+    );
+    final tlsNode = ServerNode(
+      id: 't1',
+      name: 'NL TLS',
+      protocol: ProxyProtocol.vless,
+      host: 'nl.example.com',
+      port: 443,
+      rawUri: 'vless://22222222-2222-2222-2222-222222222222@nl.example.com:443?security=tls&type=ws&sni=nl.example.com#NL',
+      group: 'sub',
+      country: 'NL',
+      network: 'ws',
+      security: 'tls',
+      sni: 'nl.example.com',
+      uuidOrPass: '22222222-2222-2222-2222-222222222222',
+      fingerprint: 'chrome',
+    );
+    final settings = FlozSettings(fragmentMode: 'soft');
+    final cfg = jsonDecode(XrayConfigBuilder.buildJson(
+      active: realityNode,
+      servers: [realityNode, tlsNode],
+      failoverNodes: [realityNode, tlsNode],
+      mode: RoutingMode.rule,
+      settings: settings,
+      pretty: false,
+    )) as Map<String, dynamic>;
+
+    final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+    final proxy0 = outbounds.firstWhere((o) => o['tag'] == 'proxy_0');
+    final proxy1 = outbounds.firstWhere((o) => o['tag'] == 'proxy_1');
+    final fragReal = outbounds.firstWhere((o) => o['tag'] == 'fragment-reality');
+    final fragTls = outbounds.firstWhere((o) => o['tag'] == 'fragment');
+
+    expect(proxy0['streamSettings']['sockopt']['dialerProxy'], 'fragment-reality');
+    expect(proxy0['streamSettings']['sockopt']['domainStrategy'], 'UseIPv4');
+    expect(proxy1['streamSettings']['sockopt']['dialerProxy'], 'fragment');
+    expect(fragReal['settings']['fragment']['packets'], '1-3');
+    expect(fragTls['settings']['fragment']['packets'], 'tlshello');
+
+    final obs = cfg['burstObservatory']['pingConfig'] as Map<String, dynamic>;
+    expect(obs.containsKey('connectivity'), isFalse);
+    expect(cfg['policy']['levels']['0']['connIdle'], 180);
+    expect(cfg['dns']['disableCache'], isFalse);
+  });
+
+  test('v21_festive_season_test: New Year mode activates strictly in December', () {
+    FestiveSeason.debugOverride = null;
+    expect(FestiveSeason.isDecember(DateTime(2026, 12, 1)), isTrue);
+    expect(FestiveSeason.isDecember(DateTime(2026, 12, 31, 23, 59)), isTrue);
+    expect(FestiveSeason.isDecember(DateTime(2027, 1, 1, 0, 0)), isFalse);
+    expect(FestiveSeason.isDecember(DateTime(2026, 11, 30, 23, 59)), isFalse);
+    expect(FestiveSeason.isDecember(DateTime(2026, 7, 15)), isFalse);
   });
 }

@@ -6,6 +6,7 @@ import '../models/floz_models.dart';
 import '../services/error_reporter.dart';
 import '../services/native_status_bridge.dart';
 import '../state/floz_controller.dart';
+import '../theme/festive_season.dart';
 import '../theme/floz_theme.dart';
 import 'screens/checks_screen.dart';
 import 'screens/home_screen.dart';
@@ -17,6 +18,7 @@ import 'widgets/apple_glass_dialog.dart';
 import 'widgets/error_report_sheet.dart';
 import 'widgets/liquid_glass.dart';
 import 'widgets/nori_crypto_sheet.dart';
+import 'widgets/snowfall_overlay.dart';
 import 'widgets/update_sheet.dart';
 
 class FlozShell extends StatefulWidget {
@@ -230,6 +232,8 @@ class _FlozShellState extends State<FlozShell>
           body: Stack(
             children: [
               EmeraldAmbientField(boost: isOn, animate: widget.animateAmbient),
+              if (FestiveSeason.isDecember())
+                SnowfallOverlay(animate: widget.animateAmbient, boost: isOn),
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 480),
