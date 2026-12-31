@@ -417,6 +417,13 @@ class NativeStatusBridge {
     } catch (_) {}
   }
 
+  static Future<void> openVpnSettings() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('openVpnSettings');
+    } catch (_) {}
+  }
+
   static Future<void> openBatterySettings() async {
     if (!isSupported) return;
     try {

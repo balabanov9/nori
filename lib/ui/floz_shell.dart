@@ -217,7 +217,6 @@ class _FlozShellState extends State<FlozShell>
             key: const ValueKey('tab_0'),
             ctrl: widget.ctrl,
             onOpenLocations: () => _selectTab(1),
-            onOpenChecks: () => _selectTab(2),
             onOpenImport: () => showFlozImportSheet(context, widget.ctrl),
           ),
         1 => KeyedSubtree(
@@ -241,9 +240,15 @@ class _FlozShellState extends State<FlozShell>
           backgroundColor: FlozColors.bgDeep,
           body: Stack(
             children: [
-              EmeraldAmbientField(boost: isOn, animate: widget.animateAmbient),
-              if (FestiveSeason.isDecember())
-                SnowfallOverlay(animate: widget.animateAmbient, boost: isOn),
+              EmeraldAmbientField(
+                boost: isOn,
+                animate: widget.animateAmbient && widget.ctrl.settings.ambientEffects,
+              ),
+              if (FestiveSeason.isDecember() && widget.ctrl.settings.seasonalSnow)
+                SnowfallOverlay(
+                  animate: widget.animateAmbient && widget.ctrl.settings.ambientEffects,
+                  boost: isOn,
+                ),
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 480),

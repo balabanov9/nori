@@ -8,6 +8,7 @@ import '../../services/error_reporter.dart';
 import '../../services/native_status_bridge.dart';
 import '../../services/update_service.dart';
 import '../../state/floz_controller.dart';
+import '../../theme/festive_season.dart';
 import '../../theme/floz_theme.dart';
 import '../widgets/about_sheet.dart';
 import '../widgets/nori_crypto_sheet.dart';
@@ -65,6 +66,27 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() => _updateState = 'latest');
     } else {
       setState(() => _updateState = 'failed');
+    }
+  }
+
+  Future<void> _showKillSwitchSheet() async {
+    final open = await showFlozAppleDialog<bool>(
+      context: context,
+      title: 'Kill Switch (Постоянный VPN)',
+      message:
+          'Чтобы трафик не уходил напрямую при обрыве туннеля, включите системную защиту Android:\n\n'
+          '1. Откройте настройки VPN и нажмите шестерёнку рядом с Nori.\n'
+          '2. Включите «Постоянный VPN» и «Блокировать подключения без VPN».\n\n'
+          'Совместимость с правилами:\n'
+          '• «Сайты напрямую» (РФ-домены, банки, max.ru) идут через Xray и работают вместе с Kill Switch.\n'
+          '• «Приложения напрямую» (исключения приложений) блокируются Android при включённом Kill Switch.',
+      primaryLabel: 'Настройки VPN',
+      primaryValue: true,
+      secondaryLabel: 'Закрыть',
+      secondaryValue: false,
+    );
+    if (open == true) {
+      await NativeStatusBridge.openVpnSettings();
     }
   }
 
@@ -517,6 +539,123 @@ class _SettingsScreenState extends State<SettingsScreen>
                           Icon(Icons.chevron_right_rounded, color: FlozColors.tertiary),
                         ],
                       ),
+                    ),
+                  ),
+                  const Divider(indent: 57),
+                  PressScale(
+                    scale: 0.985,
+                    onTap: _showKillSwitchSheet,
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      child: Row(
+                        children: [
+                          SquircleIcon(
+                            icon: Icons.gpp_good_rounded,
+                            color: Color(0xFF0F766E),
+                          ),
+                          SizedBox(width: 13),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Kill Switch (Постоянный VPN)',
+                                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                                ),
+                                SizedBox(height: 1),
+                                Text(
+                                  'Блокировка трафика без VPN в настройках Android',
+                                  style: TextStyle(fontSize: 11.6, color: FlozColors.secondary),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(Icons.chevron_right_rounded, color: FlozColors.tertiary),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+
+              IosGroup(
+                header: 'Оформление и анимации',
+                footer:
+                    'Отключение фоновой анимации и сезонного снега делает интерфейс спокойнее и экономит заряд батареи.',
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Row(
+                      children: [
+                        const SquircleIcon(
+                          icon: Icons.auto_awesome_rounded,
+                          color: Color(0xFF1E3A5F),
+                        ),
+                        const SizedBox(width: 13),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Фоновые эффекты',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                              ),
+                              SizedBox(height: 1),
+                              Text(
+                                'Плавное свечение и движение фона',
+                                style: TextStyle(fontSize: 11.6, color: FlozColors.secondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        CupertinoSwitch(
+                          value: s.ambientEffects,
+                          activeTrackColor: FlozColors.mint,
+                          onChanged: (v) =>
+                              ctrl.updateSettings((x) => x.ambientEffects = v),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(indent: 57),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Row(
+                      children: [
+                        const SquircleIcon(
+                          icon: Icons.ac_unit_rounded,
+                          color: Color(0xFF1D4ED8),
+                        ),
+                        const SizedBox(width: 13),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Новогодний снег',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                FestiveSeason.isDecember()
+                                    ? 'Сезонный снегопад на фоне'
+                                    : 'Включается автоматически в декабре',
+                                style: const TextStyle(
+                                  fontSize: 11.6,
+                                  color: FlozColors.secondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        CupertinoSwitch(
+                          value: s.seasonalSnow,
+                          activeTrackColor: FlozColors.mint,
+                          onChanged: (v) =>
+                              ctrl.updateSettings((x) => x.seasonalSnow = v),
+                        ),
+                      ],
                     ),
                   ),
                 ],

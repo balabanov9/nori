@@ -53,6 +53,10 @@ class UpdateManifest {
   final bool mandatory;
   final List<UpdateNoteItem> notes;
 
+  static final RegExp _sha256Re = RegExp(r'^[0-9a-f]{64}$');
+
+  bool get hasValidSha256 => _sha256Re.hasMatch(sha256);
+
   bool isNewerThan(int currentBuildNumber) =>
       enabled && versionCode > currentBuildNumber;
 

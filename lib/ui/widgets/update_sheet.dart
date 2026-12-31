@@ -149,6 +149,13 @@ class _FlozUpdateCardState extends State<FlozUpdateCard>
   }
 
   Future<void> _launchInstall(String path) async {
+    if (!widget.manifest.hasValidSha256) {
+      setState(() {
+        _stage = 'error';
+        _errorText = 'Обновление отклонено: отсутствует корректная подпись SHA-256.';
+      });
+      return;
+    }
     final res = await NativeStatusBridge.installApk(
       path: path,
       expectedSha256: widget.manifest.sha256,

@@ -18,33 +18,13 @@ class HomeScreen extends StatelessWidget {
     super.key,
     required this.ctrl,
     required this.onOpenLocations,
-    required this.onOpenChecks,
     required this.onOpenImport,
   });
 
   final FlozController ctrl;
   final VoidCallback onOpenLocations;
-  final VoidCallback onOpenChecks;
   final VoidCallback onOpenImport;
 
-  Color _dotColor(String id) {
-    final r = ctrl.serviceResults.firstWhere(
-      (e) => e.target.id == id,
-      orElse: () => ctrl.serviceResults.first,
-    );
-    switch (r.state) {
-      case ProbeState.ok:
-        return FlozColors.mint;
-      case ProbeState.slow:
-        return FlozColors.amber;
-      case ProbeState.blocked:
-        return FlozColors.coral;
-      case ProbeState.checking:
-        return FlozColors.mintSoft;
-      case ProbeState.idle:
-        return FlozColors.tertiary;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -478,47 +458,6 @@ class HomeScreen extends StatelessWidget {
 
             const Spacer(flex: 2),
 
-            PressScale(
-              onTap: onOpenChecks,
-              child: LiquidGlass(
-                borderRadius: 16,
-                blur: 20,
-                tint: const Color(0x1D23322B),
-                tintBottom: const Color(0x120A1220),
-                rimColor: const Color(0x36FFFFFF),
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 9,
-                        runSpacing: 6,
-                        children: [
-                          _QuickChip(label: 'YouTube', color: _dotColor('youtube')),
-                          _QuickChip(label: 'TG', color: _dotColor('telegram')),
-                          _QuickChip(label: 'Discord', color: _dotColor('discord')),
-                          _QuickChip(label: 'GPT', color: _dotColor('chatgpt')),
-                        ],
-                      ),
-                    ),
-                    const Text(
-                      'Тест',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: FlozColors.mintSoft,
-                      ),
-                    ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: FlozColors.mintSoft,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
 
             PressScale(
               onTap: onOpenLocations,
@@ -677,36 +616,6 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-class _QuickChip extends StatelessWidget {
-  const _QuickChip({required this.label, required this.color});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 240),
-          width: 6.5,
-          height: 6.5,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 4),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            color: FlozColors.ink,
-          ),
-        ),
-      ],
-    );
-  }
-}
 
 
 Future<void> _showSubscriptionSwitcher(BuildContext context, FlozController ctrl) async {

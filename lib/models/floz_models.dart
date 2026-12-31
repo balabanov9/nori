@@ -304,6 +304,8 @@ class FlozSettings {
     this.dnsServer = '1.1.1.1',
     this.autoUpdateSubs = true,
     this.haptics = true,
+    this.ambientEffects = true,
+    this.seasonalSnow = true,
     this.sendHwid = true,
     this.cameraIslandEnabled = true,
     this.islandPromptShown = false,
@@ -313,7 +315,7 @@ class FlozSettings {
     List<String>? bypassDomains,
     List<String>? disallowedApps,
   })  : bypassDomains = bypassDomains ??
-            ['gosuslugi.ru', 'sberbank.ru', 'tbank.ru', 'yandex.ru', 'ozon.ru'],
+            ['gosuslugi.ru', 'sberbank.ru', 'tbank.ru', 'yandex.ru', 'ozon.ru', 'max.ru'],
         disallowedApps = disallowedApps ?? [];
 
   bool bypassRu;
@@ -333,6 +335,8 @@ class FlozSettings {
   String dnsServer;
   bool autoUpdateSubs;
   bool haptics;
+  bool ambientEffects;
+  bool seasonalSnow;
   bool sendHwid;
   bool cameraIslandEnabled;
   bool islandPromptShown;
@@ -360,6 +364,8 @@ class FlozSettings {
         'dnsServer': dnsServer,
         'autoUpdateSubs': autoUpdateSubs,
         'haptics': haptics,
+        'ambientEffects': ambientEffects,
+        'seasonalSnow': seasonalSnow,
         'sendHwid': sendHwid,
         'cameraIslandEnabled': cameraIslandEnabled,
         'islandPromptShown': islandPromptShown,
@@ -388,6 +394,8 @@ class FlozSettings {
         dnsServer: json['dnsServer'] as String? ?? '1.1.1.1',
         autoUpdateSubs: json['autoUpdateSubs'] as bool? ?? true,
         haptics: json['haptics'] as bool? ?? true,
+        ambientEffects: json['ambientEffects'] as bool? ?? true,
+        seasonalSnow: json['seasonalSnow'] as bool? ?? true,
         sendHwid: json['sendHwid'] as bool? ?? true,
         cameraIslandEnabled: json['cameraIslandEnabled'] as bool? ?? true,
         islandPromptShown: json['islandPromptShown'] as bool? ?? false,

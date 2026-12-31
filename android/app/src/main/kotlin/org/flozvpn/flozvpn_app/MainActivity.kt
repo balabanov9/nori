@@ -345,6 +345,24 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "openVpnSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    } catch (_: Throwable) {
+                        try {
+                            val fallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(fallback)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    result.success(true)
+                }
+
                 "openBatterySettings" -> {
                     try {
                         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -466,13 +484,16 @@ class MainActivity : FlutterActivity() {
                         result.success("error:Недопустимый путь к APK")
                         return@setMethodCallHandler
                     }
-                    if (expectedSha.length == 64) {
-                        val actual = computeSha256(file)
-                        if (actual != expectedSha) {
-                            file.delete()
-                            result.success("error:Контрольная сумма SHA-256 не совпала")
-                            return@setMethodCallHandler
-                        }
+                    if (!Regex("^[0-9a-f]{64}$").matches(expectedSha)) {
+                        file.delete()
+                        result.success("error:Обновление отклонено: отсутствует корректный SHA-256")
+                        return@setMethodCallHandler
+                    }
+                    val actual = computeSha256(file)
+                    if (actual != expectedSha) {
+                        file.delete()
+                        result.success("error:Контрольная сумма SHA-256 не совпала")
+                        return@setMethodCallHandler
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         !packageManager.canRequestPackageInstalls()

@@ -11,8 +11,8 @@ import 'smart_http_stub.dart'
 /// Single source of truth for app version & company info across UI and crash reports.
 class FlozAppInfo {
   static const String appName = 'Nori';
-  static const String version = '1.0.24';
-  static const int buildNumber = 25;
+  static const String version = '1.0.25';
+  static const int buildNumber = 26;
   static const String coreVersion = 'Xray 26.12.22';
   static const String companyName = 'Nori Contributors';
   static const String companyNumber = 'MIT';
@@ -26,58 +26,88 @@ class FlozAppInfo {
 /// Automatically scrubs VPN keys, subscription URLs, tokens, and UUIDs before
 /// displaying, copying, or sending any error report.
 class ErrorSanitizer {
-  static final List<(RegExp, String)> _rules = [
-    (
-      RegExp(
-        r'\b(?:nori|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic)://[^\s"\x27<>]+',
-        caseSensitive: false,
-      ),
-      '[КЛЮЧ СКРЫТ]',
-    ),
-    (
-      RegExp(
-        r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b',
-        caseSensitive: false,
-      ),
-      '[UUID]',
-    ),
-    (
-      RegExp(
-        r'https?://[^\s"\x27<>]*(?:sub|token|auth|key|pass|secret|uuid)[^\s"\x27<>]*',
-        caseSensitive: false,
-      ),
-      '[ССЫЛКА СКРЫТА]',
-    ),
-    (
-      RegExp(
-        r'([?&](?:pbk|sid|password|pass|token|secret|auth|spx)=)[^&\s"\x27<>]+',
-        caseSensitive: false,
-      ),
-      r'$1=[СКРЫТО]',
-    ),
-    (
-      RegExp(
-        r'(Authorization:\s*(?:Bearer|Basic)\s+)[^\s"\x27<>]+',
-        caseSensitive: false,
-      ),
-      r'$1[СКРЫТО]',
-    ),
-  ];
+  static const Set<String> _publicSafeHosts = {
+    'github.com',
+    'api.github.com',
+    'updates.edgegrid.online',
+    'crash.edgegrid.online',
+    'nori.edgegrid.online',
+    'cp.cloudflare.com',
+    'www.gstatic.com',
+  };
+
+  static final RegExp _proxyUriRe = RegExp(
+    r'\b(?:nori|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard|wg|socks5?|anytls|naive\+https)://[^\s"\x27<>]+',
+    caseSensitive: false,
+  );
+  static final RegExp _credUrlRe = RegExp(
+    r'https?://[^/\s:@]+:[^@\s]+@[^\s"\x27<>]+',
+    caseSensitive: false,
+  );
+  static final RegExp _uuidRe = RegExp(
+    r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b',
+    caseSensitive: false,
+  );
+  static final RegExp _jwtRe = RegExp(
+    r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b',
+  );
+  static final RegExp _botTokenRe = RegExp(
+    r'\b\d{8,12}:[A-Za-z0-9_-]{30,}\b',
+  );
+  static final RegExp _keywordUrlRe = RegExp(
+    r'https?://[^\s"\x27<>]*(?:sub|token|auth|key|pass|secret|uuid|profile|link|hwid)[^\s"\x27<>]*',
+    caseSensitive: false,
+  );
+  static final RegExp _opaqueSubUrlRe = RegExp(
+    r'https?://[^\s"\x27<>]+',
+    caseSensitive: false,
+  );
+  static final RegExp _opaqueSegmentRe = RegExp(
+    r'^(?=(?:.*[A-Za-z]))(?=(?:.*\d))[A-Za-z0-9_-]{12,}$|^[0-9a-fA-F]{16,}$',
+  );
+  static final RegExp _querySecretRe = RegExp(
+    r'([?&](?:pbk|sid|password|pass|token|secret|auth|spx|key|access_token|api_key|hwid|id)=)[^&\s"\x27<>]+',
+    caseSensitive: false,
+  );
+  static final RegExp _authHeaderRe = RegExp(
+    r'(Authorization:\s*(?:Bearer|Basic|Token)\s+)[^\s"\x27<>]+',
+    caseSensitive: false,
+  );
+  static final RegExp _jsonSecretRe = RegExp(
+    r'("(?:password|pass|token|secret|privateKey|publicKey|pbk|sid|auth|apiKey|api_key|hwid)"\s*:\s*")[^"]+(")',
+    caseSensitive: false,
+  );
+
+  static bool _looksLikeOpaqueSubscriptionUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || uri.host.isEmpty) return false;
+    final host = uri.host.toLowerCase();
+    if (_publicSafeHosts.contains(host)) return false;
+    if (uri.userInfo.isNotEmpty) return true;
+    for (final seg in uri.pathSegments) {
+      if (_opaqueSegmentRe.hasMatch(seg)) return true;
+    }
+    return false;
+  }
 
   static String scrub(String input, {int maxLength = 4000}) {
     var out = input;
     if (out.length > maxLength) {
       out = '${out.substring(0, maxLength)}\n...[обрезано]';
     }
-    for (final (pat, repl) in _rules) {
-      if (pat.pattern.contains(r'([?&]')) {
-        out = out.replaceAllMapped(pat, (m) => '${m.group(1)}[СКРЫТО]');
-      } else if (pat.pattern.contains(r'(Authorization:')) {
-        out = out.replaceAllMapped(pat, (m) => '${m.group(1)}[СКРЫТО]');
-      } else {
-        out = out.replaceAll(pat, repl);
-      }
-    }
+    out = out.replaceAll(_proxyUriRe, '[КЛЮЧ СКРЫТ]');
+    out = out.replaceAll(_credUrlRe, '[ССЫЛКА СКРЫТА]');
+    out = out.replaceAll(_jwtRe, '[JWT СКРЫТ]');
+    out = out.replaceAll(_botTokenRe, '[ТОКЕН СКРЫТ]');
+    out = out.replaceAll(_uuidRe, '[UUID]');
+    out = out.replaceAll(_keywordUrlRe, '[ССЫЛКА СКРЫТА]');
+    out = out.replaceAllMapped(_opaqueSubUrlRe, (m) {
+      final url = m.group(0)!;
+      return _looksLikeOpaqueSubscriptionUrl(url) ? '[ССЫЛКА СКРЫТА]' : url;
+    });
+    out = out.replaceAllMapped(_querySecretRe, (m) => '${m.group(1)}[СКРЫТО]');
+    out = out.replaceAllMapped(_authHeaderRe, (m) => '${m.group(1)}[СКРЫТО]');
+    out = out.replaceAllMapped(_jsonSecretRe, (m) => '${m.group(1)}[СКРЫТО]${m.group(2)}');
     return out.trim();
   }
 }

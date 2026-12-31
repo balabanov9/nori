@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -38,11 +41,42 @@ android {
         }
     }
 
+    val keystoreProps = Properties()
+    val keystorePropsFile = listOf(
+        rootProject.file("key.properties"),
+        file("${System.getProperty("user.home")}/.nori-signing/key.properties"),
+    ).firstOrNull { it.exists() }
+    if (keystorePropsFile != null) {
+        FileInputStream(keystorePropsFile).use { keystoreProps.load(it) }
+    }
+    val releaseStorePath = System.getenv("NORI_STORE_FILE") ?: keystoreProps.getProperty("storeFile")
+    val releaseStorePass = System.getenv("NORI_STORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
+    val releaseKeyAlias = System.getenv("NORI_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
+    val releaseKeyPass = System.getenv("NORI_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+        file(releaseStorePath).exists() &&
+        !releaseStorePass.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPass.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
